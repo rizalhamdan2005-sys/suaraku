@@ -62,7 +62,7 @@ class MainActivity : Activity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "✦ SuaraKu ✦"
+            text = "✦ RyyVerse ✦"
             textSize = 36f
             gravity = Gravity.CENTER
             setTypeface(Typeface.SERIF, Typeface.BOLD)

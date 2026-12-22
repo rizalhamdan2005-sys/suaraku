@@ -1,0 +1,92 @@
+// Server sinyal SuaraKu: hanya meneruskan pesan antar peserta. Suara TIDAK lewat sini.
+const http = require("http");
+const { WebSocketServer } = require("ws");
+
+const PORT = process.env.PORT || 8080;
+const MAX_PER_ROOM = 5;
+
+const server = http.createServer((req, res) => {
+  res.writeHead(200, { "Content-Type": "text/plain" });
+  res.end("SuaraKu server aktif\n");
+});
+
+const wss = new WebSocketServer({ server });
+const rooms = new Map(); // kode room -> Map(id -> { ws, name })
+let counter = 0;
+
+function send(ws, obj) {
+  if (ws.readyState === 1) ws.send(JSON.stringify(obj));
+}
+
+function leave(ws) {
+  const { room, id } = ws.meta || {};
+  if (!room || !rooms.has(room)) return;
+  const members = rooms.get(room);
+  if (!members.delete(id)) return;
+  for (const m of members.values()) send(m.ws, { type: "peer-left", id });
+  if (members.size === 0) rooms.delete(room);
+  ws.meta = {};
+}
+
+wss.on("connection", (ws) => {
+  ws.meta = {};
+  ws.isAlive = true;
+  ws.on("pong", () => (ws.isAlive = true));
+
+  ws.on("message", (raw) => {
+    let msg;
+    try {
+      msg = JSON.parse(raw.toString());
+    } catch {
+      return;
+    }
+
+    if (msg.type === "join") {
+      if (ws.meta.room) return;
+      const room = String(msg.room || "").trim().toLowerCase().slice(0, 40);
+      const name = String(msg.name || "Tamu").trim().slice(0, 20) || "Tamu";
+      if (!room) return send(ws, { type: "error", message: "Kode room kosong" });
+
+      const members = rooms.get(room) || new Map();
+      if (members.size >= MAX_PER_ROOM) {
+        return send(ws, { type: "error", message: "Room penuh (maks " + MAX_PER_ROOM + " orang)" });
+      }
+      const id = "p" + ++counter;
+      const peers = [...members.entries()].map(([pid, m]) => ({ id: pid, name: m.name }));
+      members.set(id, { ws, name });
+      rooms.set(room, members);
+      ws.meta = { room, id };
+
+      send(ws, { type: "joined", id, peers });
+      for (const [pid, m] of members) {
+        if (pid !== id) send(m.ws, { type: "peer-joined", id, name });
+      }
+      return;
+    }
+
+    if (msg.type === "signal") {
+      const { room, id } = ws.meta;
+      if (!room) return;
+      const target = rooms.get(room)?.get(msg.to);
+      if (target) send(target.ws, { type: "signal", from: id, data: msg.data });
+    }
+  });
+
+  ws.on("close", () => leave(ws));
+  ws.on("error", () => leave(ws));
+});
+
+// Putus koneksi yang sudah mati (HP kehilangan sinyal, dll)
+setInterval(() => {
+  for (const ws of wss.clients) {
+    if (!ws.isAlive) {
+      leave(ws);
+      ws.terminate();
+      continue;
+    }
+    ws.isAlive = false;
+    ws.ping();
+  }
+}, 25000);
+
+server.listen(PORT, () => console.log("SuaraKu server jalan di port " + PORT));

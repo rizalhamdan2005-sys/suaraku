@@ -187,6 +187,10 @@ class MainActivity : Activity() {
         }
         root.addView(logoutButton, params(20))
 
+        val creditButton = goldButton("✨ Credit")
+        creditButton.setOnClickListener { startActivity(Intent(this, CreditActivity::class.java)) }
+        root.addView(creditButton, params(12))
+
         val home = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val homeIndex = root.indexOfChild(profile)
         for (view in listOf<View>(profile, room, members, joinButton)) {
@@ -196,7 +200,7 @@ class MainActivity : Activity() {
         }
         root.addView(home, homeIndex, params(0, -2))
         val account = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        for (view in listOf<View>(logoutButton)) {
+        for (view in listOf<View>(logoutButton, creditButton)) {
             val lp = view.layoutParams
             root.removeView(view)
             account.addView(view, lp)

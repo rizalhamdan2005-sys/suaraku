@@ -4,12 +4,9 @@ package com.suaraku.app
 object Config {
     const val DEFAULT_SERVER = "wss://GANTI-DENGAN-SERVER-KAMU"
 
-    // Server STUN gratis milik Google. Cukup untuk sebagian besar koneksi Wi-Fi.
     val STUN_URLS = listOf("stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302")
 
-    // TURN: isi kalau ada orang yang tidak bisa saling dengar (biasanya yang pakai data seluler).
-    // Contoh: "turn:turn.contoh.com:3478?transport=udp"
-    const val TURN_URL = ""
-    const val TURN_USER = ""
-    const val TURN_PASS = ""
+    const val TURN_URL = "turn:global.relay.metered.ca:443?transport=tcp"
+    const val TURN_USER = "d7c692f2817005918adee5a1"
+    const val TURN_PASS = "mUgRHsJ0DOxpRpKg"
 }

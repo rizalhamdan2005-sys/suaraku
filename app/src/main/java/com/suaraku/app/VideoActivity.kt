@@ -44,6 +44,8 @@ class VideoActivity : Activity() {
     private class Peer(val pc: PeerConnection, val view: SurfaceViewRenderer, val tile: FrameLayout) {
         var track: VideoTrack? = null
         var remoteReady = false
+        var offerer = false   // hanya pihak ini yang mengulang offer
+        var retries = 0
         val pendingIce = mutableListOf<IceCandidate>()
     }
 
@@ -331,7 +333,40 @@ class VideoActivity : Activity() {
         statusText.text = if (peers.isEmpty()) "Menunggu teman…" else "${peers.size + 1} orang di video call"
     }
 
-    private fun sendOffer(id: String, p: Peer) {
+    private fun onIceState(id: String, state: PeerConnection.IceConnectionState?) {
+        val p = peers[id] ?: return
+        val info = when (state) {
+            PeerConnection.IceConnectionState.CHECKING -> "menyambung…"
+            PeerConnection.IceConnectionState.CONNECTED,
+            PeerConnection.IceConnectionState.COMPLETED -> {
+                p.retries = 0
+                "tersambung"
+            }
+            PeerConnection.IceConnectionState.DISCONNECTED -> "terputus"
+            PeerConnection.IceConnectionState.FAILED -> "gagal tersambung"
+            else -> return
+        }
+        (p.tile.getChildAt(1) as TextView).text = "${names[id] ?: "Teman"} • $info"
+        if (state == PeerConnection.IceConnectionState.FAILED) restartIce(id, p)
+        if (state == PeerConnection.IceConnectionState.DISCONNECTED) {
+            main.postDelayed({
+                if (!ended && peers[id] === p &&
+                    p.pc.iceConnectionState() == PeerConnection.IceConnectionState.DISCONNECTED
+                ) restartIce(id, p)
+            }, 5000)
+        }
+    }
+
+    private fun restartIce(id: String, p: Peer) {
+        if (!p.offerer || p.retries >= 5) return
+        p.retries++
+        sendOffer(id, p, restart = true)
+    }
+
+    private fun sendOffer(id: String, p: Peer, restart: Boolean = false) {
+        p.offerer = true
+        val constraints = MediaConstraints()
+        if (restart) constraints.mandatory.add(MediaConstraints.KeyValuePair("IceRestart", "true"))
         p.pc.createOffer(object : SimpleSdpObserver() {
             override fun onCreateSuccess(sdp: SessionDescription?) {
                 main.post {
@@ -340,7 +375,7 @@ class VideoActivity : Activity() {
                     signal(id, JSONObject().put("type", "offer").put("sdp", sdp.description))
                 }
             }
-        }, MediaConstraints())
+        }, constraints)
     }
 
     private fun onSignal(from: String, data: JSONObject) {
@@ -411,9 +446,9 @@ class VideoActivity : Activity() {
         val f = factory ?: return null
         val base = egl ?: return null
         val servers = mutableListOf(PeerConnection.IceServer.builder(Config.STUN_URLS).createIceServer())
-        if (Config.TURN_URL.isNotBlank()) {
+        if (Config.TURN_URLS.isNotEmpty()) {
             servers.add(
-                PeerConnection.IceServer.builder(Config.TURN_URL)
+                PeerConnection.IceServer.builder(Config.TURN_URLS)
                     .setUsername(Config.TURN_USER)
                     .setPassword(Config.TURN_PASS)
                     .createIceServer()
@@ -447,7 +482,9 @@ class VideoActivity : Activity() {
             }
 
             override fun onSignalingChange(state: PeerConnection.SignalingState?) {}
-            override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {}
+            override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
+                main.post { if (!ended) onIceState(id, state) }
+            }
             override fun onIceConnectionReceivingChange(receiving: Boolean) {}
             override fun onIceGatheringChange(state: PeerConnection.IceGatheringState?) {}
             override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) {}

@@ -122,6 +122,8 @@ class VoiceSession(
     private val connections = HashMap<String, PeerConnection>()  // id peserta -> koneksi
     private val linked = HashSet<String>()                       // peserta yang suaranya tersambung
     private val remoteReady = HashSet<String>()                  // remote description sudah terpasang
+    private val offered = HashSet<String>()                      // peserta yang offer-nya dari kita
+    private val restarts = HashMap<String, Int>()
     private val pendingIce = HashMap<String, MutableList<IceCandidate>>()
 
     val chat = mutableListOf<ChatMessage>()
@@ -346,6 +348,8 @@ class VoiceSession(
         linked.clear()
         talking.clear()
         remoteReady.clear()
+        offered.clear()
+        restarts.clear()
         pendingIce.clear()
         incoming.clear()
     }
@@ -489,6 +493,8 @@ class VoiceSession(
                 linked.remove(id)
                 talking.remove(id)
                 remoteReady.remove(id)
+                offered.remove(id)
+                restarts.remove(id)
                 pendingIce.remove(id)
                 onChange()
             }
@@ -611,9 +617,9 @@ class VoiceSession(
 
     private fun iceServers(): List<PeerConnection.IceServer> {
         val list = mutableListOf(PeerConnection.IceServer.builder(Config.STUN_URLS).createIceServer())
-        if (Config.TURN_URL.isNotBlank()) {
+        if (Config.TURN_URLS.isNotEmpty()) {
             list.add(
-                PeerConnection.IceServer.builder(Config.TURN_URL)
+                PeerConnection.IceServer.builder(Config.TURN_URLS)
                     .setUsername(Config.TURN_USER)
                     .setPassword(Config.TURN_PASS)
                     .createIceServer()
@@ -646,11 +652,23 @@ class VoiceSession(
                     if (!active || id !in connections) return@post
                     when (state) {
                         PeerConnection.IceConnectionState.CONNECTED,
-                        PeerConnection.IceConnectionState.COMPLETED -> linked.add(id)
+                        PeerConnection.IceConnectionState.COMPLETED -> {
+                            linked.add(id)
+                            restarts.remove(id)
+                        }
                         PeerConnection.IceConnectionState.FAILED,
                         PeerConnection.IceConnectionState.DISCONNECTED,
                         PeerConnection.IceConnectionState.CLOSED -> linked.remove(id)
                         else -> {}
+                    }
+                    if (state == PeerConnection.IceConnectionState.FAILED) restartIce(id)
+                    if (state == PeerConnection.IceConnectionState.DISCONNECTED) {
+                        val old = connections[id]
+                        main.postDelayed({
+                            if (active && old != null && connections[id] === old &&
+                                old.iceConnectionState() == PeerConnection.IceConnectionState.DISCONNECTED
+                            ) restartIce(id)
+                        }, 5000)
                     }
                     onChange()
                 }
@@ -671,14 +689,25 @@ class VoiceSession(
         return pc
     }
 
-    private fun sendOffer(id: String, pc: PeerConnection) {
+    private fun restartIce(id: String) {
+        val pc = connections[id] ?: return
+        val count = restarts[id] ?: 0
+        if (id !in offered || count >= 5) return
+        restarts[id] = count + 1
+        sendOffer(id, pc, restart = true)
+    }
+
+    private fun sendOffer(id: String, pc: PeerConnection, restart: Boolean = false) {
+        offered.add(id)
+        val constraints = MediaConstraints()
+        if (restart) constraints.mandatory.add(MediaConstraints.KeyValuePair("IceRestart", "true"))
         pc.createOffer(object : SimpleSdpObserver() {
             override fun onCreateSuccess(sdp: SessionDescription?) {
                 if (sdp == null) return
                 pc.setLocalDescription(SimpleSdpObserver(), sdp)
                 sendSignal(id, JSONObject().put("type", "offer").put("sdp", sdp.description))
             }
-        }, MediaConstraints())
+        }, constraints)
     }
 
     private fun sendSignal(to: String, data: JSONObject) {

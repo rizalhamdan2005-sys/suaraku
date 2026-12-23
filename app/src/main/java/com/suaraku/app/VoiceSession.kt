@@ -77,7 +77,7 @@ class VoiceSession(
         private set
 
     private val main = Handler(Looper.getMainLooper())
-    private val client = OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).build()
+    private val client = OkHttpClient.Builder().pingInterval(30, TimeUnit.SECONDS).build()
 
     private var ws: WebSocket? = null
     private var factory: PeerConnectionFactory? = null
@@ -104,6 +104,7 @@ class VoiceSession(
                         if (!active || id !in connections) return@post
                         val changedThem = setTalking(id, theirs > 0.02)
                         val changedMe = setTalking("me", !muted && mine > 0.02)
+                        if (changedMe) updateBubble()
                         if (changedThem || changedMe) onChange()
                     }
                 }
@@ -225,10 +226,10 @@ class VoiceSession(
     }
 
     fun participants(): List<String> {
-        val me = if ("me" in talking && !muted) "🗣️ " else ""
+        val me = if ("me" in talking && !muted) "ılıılı  " else "●  "
         val list = mutableListOf(me + "Kamu ($myName)" + if (muted) "  (mute)" else "")
         for ((id, n) in names) {
-            val mark = if (id in talking) "🗣️ " else if (id in linked) "● " else "○ "
+            val mark = if (id in talking) "ılıılı  " else if (id in linked) "●  " else "○  "
             list.add(mark + n)
         }
         return list
@@ -258,7 +259,11 @@ class VoiceSession(
             adm = JavaAudioDeviceModule.builder(appContext).createAudioDeviceModule()
             val f = PeerConnectionFactory.builder().setAudioDeviceModule(adm).createPeerConnectionFactory()
             factory = f
-            audioSource = f.createAudioSource(MediaConstraints())
+            val filters = MediaConstraints()
+            for (key in listOf("googEchoCancellation", "googNoiseSuppression", "googHighpassFilter", "googAutoGainControl")) {
+                filters.mandatory.add(MediaConstraints.KeyValuePair(key, "true"))
+            }
+            audioSource = f.createAudioSource(filters)
             audioTrack = f.createAudioTrack("mic0", audioSource).also { it.setEnabled(true) }
         } catch (e: Throwable) {
             fail("Gagal menyiapkan audio: ${e.message}")
@@ -321,7 +326,7 @@ class VoiceSession(
 
     /** Koneksi putus. Kalau sebelumnya sudah masuk room, coba lagi sampai 10 kali. */
     private fun lost(message: String) {
-        if (!joinedOnce || retries >= 10) {
+        if (!joinedOnce || retries >= 30) {
             fail(message)
             return
         }
@@ -329,10 +334,10 @@ class VoiceSession(
         ws?.cancel()
         ws = null
         dropAllPeers()
-        status = "Menyambung ulang… ($retries/10)"
+        status = "Menyambung ulang… ($retries/30)"
         onChange()
         main.removeCallbacks(reconnect)
-        main.postDelayed(reconnect, 3000L)
+        main.postDelayed(reconnect, minOf(2000L * retries, 15000L))
     }
 
     private fun dropAllPeers() {
@@ -389,7 +394,19 @@ class VoiceSession(
 
     private fun windows() = appContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
+    private fun prefs() = appContext.getSharedPreferences("suaraku", Context.MODE_PRIVATE)
+
+    val bubbleVisible get() = bubble != null
+
+    fun toggleBubble() {
+        val show = bubble == null
+        prefs().edit().putBoolean("bubble", show).apply()
+        if (show) showBubble() else hideBubble()
+        onChange()
+    }
+
     private fun showBubble() {
+        if (!prefs().getBoolean("bubble", true)) return
         if (bubble != null || Build.VERSION.SDK_INT < 26 || !Settings.canDrawOverlays(appContext)) return
         val size = (56 * appContext.resources.displayMetrics.density).toInt()
         val params = WindowManager.LayoutParams(
@@ -412,6 +429,12 @@ class VoiceSession(
         var startX = 0
         var startY = 0
         var moved = false
+        var held = false
+        // tahan lama = sembunyikan tombol (munculkan lagi dari notifikasi)
+        val hold = Runnable {
+            held = true
+            if (bubble === view) toggleBubble()
+        }
         view.setOnTouchListener { v, e ->
             when (e.action) {
                 MotionEvent.ACTION_DOWN -> {
@@ -420,18 +443,25 @@ class VoiceSession(
                     startX = params.x
                     startY = params.y
                     moved = false
+                    held = false
+                    main.postDelayed(hold, 700)
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = (e.rawX - downX).toInt()
                     val dy = (e.rawY - downY).toInt()
                     if (Math.abs(dx) > 12 || Math.abs(dy) > 12) moved = true
-                    if (moved) {
+                    if (moved && !held) {
+                        main.removeCallbacks(hold)
                         params.x = startX + dx
                         params.y = startY + dy
                         windows().updateViewLayout(v, params)
                     }
                 }
-                MotionEvent.ACTION_UP -> if (!moved) v.performClick()
+                MotionEvent.ACTION_UP -> {
+                    main.removeCallbacks(hold)
+                    if (!moved && !held) v.performClick()
+                }
+                MotionEvent.ACTION_CANCEL -> main.removeCallbacks(hold)
             }
             true
         }
@@ -446,7 +476,8 @@ class VoiceSession(
         view.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(Color.parseColor(if (muted) "#CC8B1E2D" else "#CC2A1450"))
-            setStroke(4, Color.parseColor("#E6C068"))
+            val speaking = !muted && "me" in talking
+            setStroke(if (speaking) 8 else 3, Color.parseColor(if (speaking) "#00E5FF" else "#66FFFFFF"))
         }
     }
 

@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
@@ -14,9 +15,9 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Rational
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
-import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -38,7 +39,7 @@ class VideoActivity : Activity() {
         /** true selama video call masih jalan, termasuk saat jadi jendela kecil. */
         @Volatile
         var running = false
-        private const val MAX_BITRATE = 300_000 // per teman, supaya HP dan kuota tidak jebol
+        private const val MAX_BITRATE = 500_000 // per teman, supaya HP dan kuota tidak jebol
     }
 
     private class Peer(val pc: PeerConnection, val view: SurfaceViewRenderer, val tile: FrameLayout) {
@@ -67,7 +68,6 @@ class VideoActivity : Activity() {
 
     private lateinit var grid: LinearLayout
     private lateinit var controls: LinearLayout
-    private lateinit var floating: FrameLayout
     private lateinit var localView: SurfaceViewRenderer
     private lateinit var statusText: TextView
 
@@ -104,27 +104,12 @@ class VideoActivity : Activity() {
 
     // ---------------------------------------------------------------- jendela melayang
 
-    private val spawnFloating = object : Runnable {
+    private var callStart = 0L
+    private val clock = object : Runnable {
         override fun run() {
             if (ended) return
-            val width = floating.width
-            val height = floating.height
-            if (floating.visibility == View.VISIBLE && width > 0) {
-                val item = TextView(this@VideoActivity)
-                item.text = listOf("🎈", "✨", "🎮", "🔥", "🪁", "💜").random()
-                item.textSize = 26f
-                item.x = (Math.random() * width * 0.85).toFloat()
-                item.y = height.toFloat()
-                floating.addView(item, FrameLayout.LayoutParams(-2, -2))
-                item.animate()
-                    .y(height * 0.15f)
-                    .alpha(0f)
-                    .rotation((Math.random() * 60 - 30).toFloat())
-                    .setDuration(4500)
-                    .withEndAction { floating.removeView(item) }
-                    .start()
-            }
-            main.postDelayed(this, 900)
+            updateStatus()
+            main.postDelayed(this, 1000)
         }
     }
 
@@ -154,7 +139,6 @@ class VideoActivity : Activity() {
         super.onPictureInPictureModeChanged(inPip, newConfig)
         val visibility = if (inPip) View.GONE else View.VISIBLE
         controls.visibility = visibility
-        floating.visibility = visibility
         statusText.visibility = visibility
         // Di jendela kecil tampilkan teman saja; kalau belum ada teman, tetap kamera sendiri.
         localView.visibility = if (inPip && peers.isNotEmpty()) View.GONE else View.VISIBLE
@@ -183,7 +167,11 @@ class VideoActivity : Activity() {
                 .createPeerConnectionFactory()
             factory = f
 
-            audioSource = f.createAudioSource(MediaConstraints())
+            val filters = MediaConstraints()
+            for (key in listOf("googEchoCancellation", "googNoiseSuppression", "googHighpassFilter", "googAutoGainControl")) {
+                filters.mandatory.add(MediaConstraints.KeyValuePair(key, "true"))
+            }
+            audioSource = f.createAudioSource(filters)
             audioTrack = f.createAudioTrack("mic0", audioSource)
 
             val cameras = Camera2Enumerator(this)
@@ -195,7 +183,7 @@ class VideoActivity : Activity() {
             videoSource = source
             helper = SurfaceTextureHelper.create("camera", base.eglBaseContext)
             cam.initialize(helper, applicationContext, source.capturerObserver)
-            cam.startCapture(480, 360, 20)
+            cam.startCapture(640, 480, 24)
             videoTrack = f.createVideoTrack("cam0", source).also { it.addSink(localView) }
 
             val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -216,11 +204,6 @@ class VideoActivity : Activity() {
         grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(grid, FrameLayout.LayoutParams(-1, -1))
 
-        // Lapisan gambar melayang, di atas video dan di bawah tombol.
-        floating = FrameLayout(this)
-        root.addView(floating, FrameLayout.LayoutParams(-1, -1))
-        floating.post(spawnFloating)
-
         localView = SurfaceViewRenderer(this)
         localView.init(base.eglBaseContext, null)
         localView.setZOrderMediaOverlay(true)
@@ -233,32 +216,50 @@ class VideoActivity : Activity() {
             text = "Menghubungkan…"
             setTextColor(Color.WHITE)
             textSize = 15f
+            gravity = Gravity.CENTER
+            setShadowLayer(8f, 0f, 2f, Color.BLACK)
         }
-        root.addView(statusText, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
-            setMargins(dp(16), dp(48), 0, 0)
+        root.addView(statusText, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+            topMargin = dp(48)
         })
 
-        val bar = LinearLayout(this).apply { gravity = Gravity.CENTER }
+        fun circle(color: String) = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor(color))
+        }
+        val bar = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(8), dp(14), dp(8), dp(14))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#CC111B21"))
+                cornerRadius = dp(32).toFloat()
+            }
+        }
         controls = bar
-        fun add(label: String, action: (Button) -> Unit) {
-            val b = Button(this).apply {
-                text = label
-                isAllCaps = false
+        fun add(icon: String, hint: String, color: String, action: (TextView) -> Unit) {
+            val b = TextView(this).apply {
+                text = icon
+                textSize = 22f
+                gravity = Gravity.CENTER
+                contentDescription = hint
+                background = circle(color)
                 setOnClickListener { action(this) }
             }
-            bar.addView(b, LinearLayout.LayoutParams(0, dp(52), 1f))
+            bar.addView(b, LinearLayout.LayoutParams(dp(54), dp(54)).apply { setMargins(dp(6), 0, dp(6), 0) })
         }
-        add("Mute") { b ->
-            muted = !muted
-            audioTrack?.setEnabled(!muted)
-            b.text = if (muted) "Bunyikan" else "Mute"
+        val idle = "#2A3942"
+        val off = "#E9EDEF"
+        add("🔊", "Speaker", idle) { b ->
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            am.isSpeakerphoneOn = !am.isSpeakerphoneOn
+            b.text = if (am.isSpeakerphoneOn) "🔊" else "🔈"
         }
-        add("Kamera off") { b ->
+        add("📹", "Kamera", idle) { b ->
             cameraOn = !cameraOn
             videoTrack?.setEnabled(cameraOn)
-            b.text = if (cameraOn) "Kamera off" else "Kamera on"
+            b.background = circle(if (cameraOn) idle else off)
         }
-        add("Balik") { _ ->
+        add("🔄", "Balik kamera", idle) { _ ->
             capturer?.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
                 override fun onCameraSwitchDone(isFront: Boolean) {
                     main.post { if (!ended) localView.setMirror(isFront) }
@@ -266,9 +267,38 @@ class VideoActivity : Activity() {
                 override fun onCameraSwitchError(error: String?) {}
             })
         }
-        add("Tutup") { _ -> finish() }
-        root.addView(bar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { bottomMargin = dp(24) })
+        add("🎤", "Mute", idle) { b ->
+            muted = !muted
+            audioTrack?.setEnabled(!muted)
+            b.text = if (muted) "🔇" else "🎤"
+            b.background = circle(if (muted) off else idle)
+        }
+        add("📞", "Tutup", "#EA0038") { _ -> finish() }
+        root.addView(bar, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+            bottomMargin = dp(24)
+        })
+
+        // ketuk layar: tombol sembunyi / muncul
+        grid.setOnClickListener {
+            val v = if (controls.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            controls.visibility = v
+            statusText.visibility = v
+        }
+
+        // kamera sendiri bisa digeser
+        var lastX = 0f
+        var lastY = 0f
+        localView.setOnTouchListener { v, e ->
+            if (e.action == MotionEvent.ACTION_MOVE) {
+                v.translationX = (v.translationX + e.rawX - lastX).coerceIn(-v.left.toFloat(), (root.width - v.right).toFloat())
+                v.translationY = (v.translationY + e.rawY - lastY).coerceIn(-v.top.toFloat(), (root.height - v.bottom).toFloat())
+            }
+            lastX = e.rawX
+            lastY = e.rawY
+            true
+        }
         setContentView(root)
+        main.post(clock)
     }
 
     private fun connect(url: String, room: String, name: String) {
@@ -330,7 +360,16 @@ class VideoActivity : Activity() {
     }
 
     private fun updateStatus() {
-        statusText.text = if (peers.isEmpty()) "Menunggu teman…" else "${peers.size + 1} orang di video call"
+        val room = intent.getStringExtra("room").orEmpty()
+        if (peers.isEmpty()) {
+            callStart = 0L
+            statusText.text = "Room $room\nMenunggu teman…"
+            return
+        }
+        if (callStart == 0L) callStart = System.currentTimeMillis()
+        val t = (System.currentTimeMillis() - callStart) / 1000
+        val who = peers.keys.joinToString(", ") { names[it] ?: "Teman" }
+        statusText.text = "$who\n%02d:%02d".format(t / 60, t % 60)
     }
 
     private fun onIceState(id: String, state: PeerConnection.IceConnectionState?) {
@@ -495,6 +534,7 @@ class VideoActivity : Activity() {
         }) ?: return null
         val view = SurfaceViewRenderer(this)
         view.init(base.eglBaseContext, null)
+        view.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
         val tile = FrameLayout(this)
         tile.addView(view, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
         val label = TextView(this).apply {
@@ -541,7 +581,7 @@ class VideoActivity : Activity() {
     private fun hangUp() {
         if (ended) return
         ended = true
-        main.removeCallbacks(spawnFloating)
+        main.removeCallbacks(clock)
         val started = factory != null
         ws?.close(1000, "bye")
         try {

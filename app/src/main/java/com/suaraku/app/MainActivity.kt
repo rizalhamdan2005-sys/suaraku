@@ -10,8 +10,10 @@ import android.graphics.LinearGradient
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
@@ -428,6 +430,10 @@ class MainActivity : Activity() {
         if (!::joinButton.isInitialized) return
         val s = VoiceService.session
         val active = s?.active == true
+        if (s != null && active && !s.xpGiven && s.status.startsWith("Terhubung")) {
+            s.xpGiven = true
+            addXp(10)
+        }
         joinButton.text = if (active) "⏹ Keluar dari room" else "▶ MULAI MABAR"
         gameCard.visibility = if (active) View.VISIBLE else View.GONE
         roomCard.visibility = if (active) View.GONE else View.VISIBLE
@@ -511,6 +517,21 @@ class MainActivity : Activity() {
         }
         prefs.edit().putString("room", room).apply()
 
+        // Tombol mic melayang butuh izin "tampil di atas aplikasi lain". Ditanyakan sekali saja.
+        if (Build.VERSION.SDK_INT >= 26 && !Settings.canDrawOverlays(this) &&
+            !prefs.getBoolean("askedOverlay", false)
+        ) {
+            prefs.edit().putBoolean("askedOverlay", true).apply()
+            toast("Izinkan tombol mic melayang, lalu kembali dan tekan Mulai Mabar lagi")
+            try {
+                startActivity(
+                    Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+                )
+                return
+            } catch (_: Exception) {
+            }
+        }
+
         val needed = mutableListOf(Manifest.permission.RECORD_AUDIO)
         if (Build.VERSION.SDK_INT >= 33) needed.add(Manifest.permission.POST_NOTIFICATIONS)
         val missing = needed.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
@@ -527,7 +548,6 @@ class MainActivity : Activity() {
     }
 
     private fun startVoice() {
-        addXp(10)
         val intent = Intent(this, VoiceService::class.java)
             .setAction(VoiceService.ACTION_START)
             .putExtra(VoiceService.EXTRA_SERVER, serverUrl)

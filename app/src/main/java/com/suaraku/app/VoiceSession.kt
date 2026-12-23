@@ -106,6 +106,9 @@ class VoiceSession(
 
     val chat = mutableListOf<String>()
 
+    /** XP mabar cukup diberikan sekali per sesi. */
+    var xpGiven = false
+
     /** Nama teman yang sedang mengetik, null kalau tidak ada. */
     var typing: String? = null
         private set

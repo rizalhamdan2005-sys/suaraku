@@ -95,6 +95,18 @@ class MainActivity : Activity() {
         randomButton = purpleButton("🎲 Acak kode")
         randomButton.setOnClickListener { roomInput.setText((100000..999999).random().toString()) }
         room.addView(randomButton, params(10))
+        val save = purpleButton("⭐ Simpan room")
+        save.setOnClickListener {
+            val code = roomInput.text.toString().trim()
+            if (code.isEmpty()) {
+                toast("Isi kode room dulu")
+            } else {
+                saveFavorites(favorites() + code)
+                showHome()
+                render()
+            }
+        }
+        room.addView(save, params(10))
         val invite = purpleButton("📨 Undang teman")
         invite.setOnClickListener { share() }
         room.addView(invite, params(10))
@@ -107,6 +119,33 @@ class MainActivity : Activity() {
         }
         room.addView(muteButton, params(10))
         root.addView(room, params(16, -2))
+
+        val favorite = card()
+        favorite.addView(text("⭐ Room favorit", 16f, "#FFFFFF"))
+        if (favorites().isEmpty()) {
+            favorite.addView(text("Belum ada. Ketuk Simpan room.", 13f, "#BFB3D9"), params(8, -2))
+        }
+        for (code in favorites().sorted()) {
+            val item = purpleButton(code)
+            item.setOnClickListener {
+                if (VoiceService.session?.active == true) {
+                    toast("Keluar dari room dulu")
+                } else {
+                    roomInput.setText(code)
+                }
+            }
+            item.setOnLongClickListener {
+                saveFavorites(favorites() - code)
+                showHome()
+                render()
+                true
+            }
+            favorite.addView(item, params(10))
+        }
+        if (favorites().isNotEmpty()) {
+            favorite.addView(text("Tahan lama untuk menghapus", 12f, "#7D7396"), params(8, -2))
+        }
+        root.addView(favorite, params(16, -2))
 
         val members = card()
         members.addView(text("👥 Di dalam room", 16f, "#FFFFFF"))
@@ -121,6 +160,15 @@ class MainActivity : Activity() {
         }
         root.addView(logoutButton, params(20))
         show(root)
+    }
+
+    private fun favorites(): Set<String> = prefs.getStringSet("favorites", emptySet()) ?: emptySet()
+
+    private fun saveFavorites(codes: Set<String>) {
+        prefs.edit()
+            .putStringSet("favorites", HashSet(codes))
+            .putString("room", roomInput.text.toString().trim())
+            .apply()
     }
 
     private fun page() = LinearLayout(this).apply {

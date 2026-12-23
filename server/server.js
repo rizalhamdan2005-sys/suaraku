@@ -30,8 +30,8 @@ function leave(ws) {
 
 wss.on("connection", (ws) => {
   ws.meta = {};
-  ws.isAlive = true;
-  ws.on("pong", () => (ws.isAlive = true));
+  ws.missed = 0;
+  ws.on("pong", () => (ws.missed = 0));
 
   ws.on("message", (raw) => {
     let msg;
@@ -79,12 +79,12 @@ wss.on("connection", (ws) => {
 // Putus koneksi yang sudah mati (HP kehilangan sinyal, dll)
 setInterval(() => {
   for (const ws of wss.clients) {
-    if (!ws.isAlive) {
+    if (ws.missed >= 3) {
       leave(ws);
       ws.terminate();
       continue;
     }
-    ws.isAlive = false;
+    ws.missed++;
     ws.ping();
   }
 }, 25000);

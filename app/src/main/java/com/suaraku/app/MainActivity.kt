@@ -420,7 +420,7 @@ class MainActivity : Activity() {
             return
         }
         val send = Intent(Intent.ACTION_SEND).setType("text/plain")
-            .putExtra(Intent.EXTRA_TEXT, "Ayo ngobrol di RyyVerse! Kode room: $code")
+            .putExtra(Intent.EXTRA_TEXT, "Ayo ngobrol di VOICE GLOBAL! Kode room: $code")
         startActivity(Intent.createChooser(send, "Undang teman"))
     }
 

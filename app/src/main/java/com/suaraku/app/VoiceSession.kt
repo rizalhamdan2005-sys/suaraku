@@ -356,12 +356,14 @@ class VoiceSession(
                     sendOffer(id, pc)
                 }
                 status = "Terhubung ke room \"$roomCode\""
+                Sound.join()
                 onChange()
             }
 
             "peer-joined" -> {
                 // Peserta baru yang akan mengirim offer ke kita, jadi cukup catat namanya.
                 names[m.getString("id")] = m.getString("name")
+                Sound.join()
                 notifyJoin(m.getString("name"))
                 onChange()
             }
@@ -372,7 +374,7 @@ class VoiceSession(
                     it.close()
                     it.dispose()
                 }
-                names.remove(id)
+                if (names.remove(id) != null) Sound.leave()
                 linked.remove(id)
                 talking.remove(id)
                 remoteReady.remove(id)
@@ -387,16 +389,21 @@ class VoiceSession(
     }
 
     private fun notifyJoin(name: String) {
-        notifyMessage("$name masuk room", "Room $roomCode", name.hashCode())
+        notifyMessage("$name masuk room", "Room $roomCode", name.hashCode(), silent = true)
     }
 
-    private fun notifyMessage(title: String, body: String, notifId: Int) {
+    private fun notifyMessage(title: String, body: String, notifId: Int, silent: Boolean = false) {
         val manager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val builder = if (Build.VERSION.SDK_INT >= 26) {
-            manager.createNotificationChannel(
-                NotificationChannel("join", "Teman & pesan", NotificationManager.IMPORTANCE_HIGH)
+            val channelId = if (silent) "masuk" else "join"
+            val channel = NotificationChannel(
+                channelId,
+                if (silent) "Teman masuk" else "Teman & pesan",
+                NotificationManager.IMPORTANCE_HIGH
             )
-            Notification.Builder(appContext, "join")
+            if (silent) channel.setSound(null, null)
+            manager.createNotificationChannel(channel)
+            Notification.Builder(appContext, channelId)
         } else {
             @Suppress("DEPRECATION")
             Notification.Builder(appContext)

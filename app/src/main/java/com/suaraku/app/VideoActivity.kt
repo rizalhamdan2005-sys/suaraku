@@ -64,6 +64,7 @@ class VideoActivity : Activity() {
 
     private lateinit var grid: LinearLayout
     private lateinit var controls: LinearLayout
+    private lateinit var floating: FrameLayout
     private lateinit var localView: SurfaceViewRenderer
     private lateinit var statusText: TextView
 
@@ -100,6 +101,30 @@ class VideoActivity : Activity() {
 
     // ---------------------------------------------------------------- jendela melayang
 
+    private val spawnFloating = object : Runnable {
+        override fun run() {
+            if (ended) return
+            val width = floating.width
+            val height = floating.height
+            if (floating.visibility == View.VISIBLE && width > 0) {
+                val item = TextView(this@VideoActivity)
+                item.text = listOf("🎈", "✨", "🎮", "🔥", "🪁", "💜").random()
+                item.textSize = 26f
+                item.x = (Math.random() * width * 0.85).toFloat()
+                item.y = height.toFloat()
+                floating.addView(item, FrameLayout.LayoutParams(-2, -2))
+                item.animate()
+                    .y(height * 0.15f)
+                    .alpha(0f)
+                    .rotation((Math.random() * 60 - 30).toFloat())
+                    .setDuration(4500)
+                    .withEndAction { floating.removeView(item) }
+                    .start()
+            }
+            main.postDelayed(this, 900)
+        }
+    }
+
     private fun enterPip(): Boolean {
         if (Build.VERSION.SDK_INT < 26 || factory == null || ended) return false
         if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return false
@@ -126,6 +151,7 @@ class VideoActivity : Activity() {
         super.onPictureInPictureModeChanged(inPip, newConfig)
         val visibility = if (inPip) View.GONE else View.VISIBLE
         controls.visibility = visibility
+        floating.visibility = visibility
         statusText.visibility = visibility
         // Di jendela kecil tampilkan teman saja; kalau belum ada teman, tetap kamera sendiri.
         localView.visibility = if (inPip && peers.isNotEmpty()) View.GONE else View.VISIBLE
@@ -186,6 +212,11 @@ class VideoActivity : Activity() {
 
         grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(grid, FrameLayout.LayoutParams(-1, -1))
+
+        // Lapisan gambar melayang, di atas video dan di bawah tombol.
+        floating = FrameLayout(this)
+        root.addView(floating, FrameLayout.LayoutParams(-1, -1))
+        floating.post(spawnFloating)
 
         localView = SurfaceViewRenderer(this)
         localView.init(base.eglBaseContext, null)
@@ -277,7 +308,10 @@ class VideoActivity : Activity() {
                 updateStatus()
             }
 
+            "peer-joined" -> Sound.join()
+
             "peer-left" -> {
+                Sound.leave()
                 dropPeer(m.getString("id"))
                 updateStatus()
             }
@@ -452,6 +486,7 @@ class VideoActivity : Activity() {
     private fun hangUp() {
         if (ended) return
         ended = true
+        main.removeCallbacks(spawnFloating)
         val started = factory != null
         ws?.close(1000, "bye")
         try {

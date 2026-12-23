@@ -82,6 +82,12 @@ class MainActivity : Activity() {
     private fun showHome() {
         val root = page()
 
+        val video = purpleButton("📹 Video Call")
+        video.setOnClickListener { openVideo() }
+        root.addView(video, 0, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(44)).apply {
+            gravity = Gravity.END
+        })
+
         val profile = card()
         profile.addView(text("👑 $username", 20f, "#FFE9A3"))
         statusText = text("", 14f, "#BFB3D9")
@@ -160,6 +166,20 @@ class MainActivity : Activity() {
         }
         root.addView(logoutButton, params(20))
         show(root)
+    }
+
+    private fun openVideo() {
+        val code = roomInput.text.toString().trim()
+        when {
+            VoiceService.session?.active == true -> toast("Keluar dari room suara dulu")
+            code.isEmpty() -> toast("Isi kode room dulu")
+            else -> startActivity(
+                Intent(this, VideoActivity::class.java)
+                    .putExtra("server", serverUrl)
+                    .putExtra("room", code)
+                    .putExtra("name", username)
+            )
+        }
     }
 
     private fun favorites(): Set<String> = prefs.getStringSet("favorites", emptySet()) ?: emptySet()

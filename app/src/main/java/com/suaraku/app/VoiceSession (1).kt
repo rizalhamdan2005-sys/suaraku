@@ -1,0 +1,480 @@
+package com.suaraku.app
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
+import android.provider.Settings
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.WindowManager
+import android.widget.TextView
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONObject
+import org.webrtc.AudioSource
+import org.webrtc.AudioTrack
+import org.webrtc.DataChannel
+import org.webrtc.IceCandidate
+import org.webrtc.MediaConstraints
+import org.webrtc.MediaStream
+import org.webrtc.PeerConnection
+import org.webrtc.PeerConnectionFactory
+import org.webrtc.SdpObserver
+import org.webrtc.SessionDescription
+import org.webrtc.audio.JavaAudioDeviceModule
+import java.util.concurrent.TimeUnit
+
+/** Pengamat SDP kosong, supaya kita cukup menimpa fungsi yang dibutuhkan. */
+open class SimpleSdpObserver : SdpObserver {
+    override fun onCreateSuccess(sdp: SessionDescription?) {}
+    override fun onSetSuccess() {}
+    override fun onCreateFailure(error: String?) {}
+    override fun onSetFailure(error: String?) {}
+}
+
+/**
+ * Satu sesi voice room: koneksi ke server sinyal + satu koneksi WebRTC ke tiap peserta lain
+ * (mesh). Untuk maksimal 5 orang ini cukup. Semua perubahan state terjadi di main thread.
+ */
+class VoiceSession(
+    private val appContext: Context,
+    private val onChange: () -> Unit,
+    private val onEnded: () -> Unit
+) {
+    var status: String = "Belum terhubung"
+        private set
+    var muted: Boolean = false
+        private set
+    var active: Boolean = false
+        private set
+
+    private val main = Handler(Looper.getMainLooper())
+    private val client = OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).build()
+
+    private var ws: WebSocket? = null
+    private var factory: PeerConnectionFactory? = null
+    private var adm: JavaAudioDeviceModule? = null
+    private var audioSource: AudioSource? = null
+    private var audioTrack: AudioTrack? = null
+
+    private var bubble: TextView? = null
+    private var myName = ""
+    private var roomCode = ""
+
+    private val names = LinkedHashMap<String, String>()          // id peserta -> nama
+    private val connections = HashMap<String, PeerConnection>()  // id peserta -> koneksi
+    private val linked = HashSet<String>()                       // peserta yang suaranya tersambung
+    private val remoteReady = HashSet<String>()                  // remote description sudah terpasang
+    private val pendingIce = HashMap<String, MutableList<IceCandidate>>()
+
+    fun participants(): List<String> {
+        val list = mutableListOf("Kamu ($myName)" + if (muted) "  (mute)" else "")
+        for ((id, n) in names) list.add((if (id in linked) "● " else "○ ") + n)
+        return list
+    }
+
+    // ---------------------------------------------------------------- mulai & berhenti
+
+    fun start(rawUrl: String, room: String, name: String) {
+        val url = normalizeUrl(rawUrl)
+        if (url == null) {
+            status = "Alamat server tidak valid"
+            onChange()
+            main.post { onEnded() }
+            return
+        }
+        active = true
+        myName = name
+        roomCode = room
+        status = "Menghubungkan ke server…"
+        onChange()
+
+        try {
+            PeerConnectionFactory.initialize(
+                PeerConnectionFactory.InitializationOptions.builder(appContext)
+                    .createInitializationOptions()
+            )
+            adm = JavaAudioDeviceModule.builder(appContext).createAudioDeviceModule()
+            val f = PeerConnectionFactory.builder().setAudioDeviceModule(adm).createPeerConnectionFactory()
+            factory = f
+            audioSource = f.createAudioSource(MediaConstraints())
+            audioTrack = f.createAudioTrack("mic0", audioSource).also { it.setEnabled(true) }
+        } catch (e: Throwable) {
+            fail("Gagal menyiapkan audio: ${e.message}")
+            return
+        }
+        showBubble()
+
+        val request = Request.Builder().url(url).build()
+        ws = client.newWebSocket(request, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                webSocket.send(
+                    JSONObject().put("type", "join").put("room", room).put("name", name).toString()
+                )
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                main.post {
+                    if (!active) return@post
+                    try {
+                        handle(JSONObject(text))
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                main.post { if (active) fail("Terputus dari server") }
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                main.post { if (active) fail("Gagal terhubung ke server: ${t.message}") }
+            }
+        })
+    }
+
+    fun stop() {
+        if (!active && factory == null) return
+        active = false
+        teardown()
+        status = "Keluar dari room"
+        onChange()
+    }
+
+    fun toggleMute() {
+        muted = !muted
+        audioTrack?.setEnabled(!muted)
+        updateBubble()
+        onChange()
+    }
+
+    private fun fail(message: String) {
+        active = false
+        teardown()
+        status = message
+        onChange()
+        onEnded()
+    }
+
+    private fun teardown() {
+        hideBubble()
+        ws?.close(1000, "bye")
+        ws = null
+        for (pc in connections.values) {
+            try {
+                pc.close()
+                pc.dispose()
+            } catch (_: Throwable) {
+            }
+        }
+        connections.clear()
+        names.clear()
+        linked.clear()
+        remoteReady.clear()
+        pendingIce.clear()
+        try {
+            audioTrack?.dispose()
+            audioSource?.dispose()
+            factory?.dispose()
+            adm?.release()
+        } catch (_: Throwable) {
+        }
+        audioTrack = null
+        audioSource = null
+        factory = null
+        adm = null
+    }
+
+    // ---------------------------------------------------------------- tombol melayang
+
+    private fun windows() = appContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+
+    private fun showBubble() {
+        if (bubble != null || Build.VERSION.SDK_INT < 26 || !Settings.canDrawOverlays(appContext)) return
+        val size = (56 * appContext.resources.displayMetrics.density).toInt()
+        val params = WindowManager.LayoutParams(
+            size, size,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = 0
+            y = size * 3
+        }
+        val view = TextView(appContext).apply {
+            textSize = 24f
+            gravity = Gravity.CENTER
+            setOnClickListener { toggleMute() }
+        }
+        var downX = 0f
+        var downY = 0f
+        var startX = 0
+        var startY = 0
+        var moved = false
+        view.setOnTouchListener { v, e ->
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = e.rawX
+                    downY = e.rawY
+                    startX = params.x
+                    startY = params.y
+                    moved = false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (e.rawX - downX).toInt()
+                    val dy = (e.rawY - downY).toInt()
+                    if (Math.abs(dx) > 12 || Math.abs(dy) > 12) moved = true
+                    if (moved) {
+                        params.x = startX + dx
+                        params.y = startY + dy
+                        windows().updateViewLayout(v, params)
+                    }
+                }
+                MotionEvent.ACTION_UP -> if (!moved) v.performClick()
+            }
+            true
+        }
+        bubble = view
+        updateBubble()
+        windows().addView(view, params)
+    }
+
+    private fun updateBubble() {
+        val view = bubble ?: return
+        view.text = if (muted) "🔇" else "🎤"
+        view.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor(if (muted) "#CC8B1E2D" else "#CC2A1450"))
+            setStroke(4, Color.parseColor("#E6C068"))
+        }
+    }
+
+    private fun hideBubble() {
+        bubble?.let { windows().removeView(it) }
+        bubble = null
+    }
+
+    // ---------------------------------------------------------------- pesan dari server
+
+    private fun handle(m: JSONObject) {
+        when (m.getString("type")) {
+            "joined" -> {
+                val arr = m.getJSONArray("peers")
+                for (i in 0 until arr.length()) {
+                    val p = arr.getJSONObject(i)
+                    val id = p.getString("id")
+                    names[id] = p.getString("name")
+                    val pc = createPeer(id) ?: continue
+                    sendOffer(id, pc)
+                }
+                status = "Terhubung ke room \"$roomCode\""
+                onChange()
+            }
+
+            "peer-joined" -> {
+                // Peserta baru yang akan mengirim offer ke kita, jadi cukup catat namanya.
+                names[m.getString("id")] = m.getString("name")
+                notifyJoin(m.getString("name"))
+                onChange()
+            }
+
+            "peer-left" -> {
+                val id = m.getString("id")
+                connections.remove(id)?.let {
+                    it.close()
+                    it.dispose()
+                }
+                names.remove(id)
+                linked.remove(id)
+                remoteReady.remove(id)
+                pendingIce.remove(id)
+                onChange()
+            }
+
+            "signal" -> handleSignal(m.getString("from"), m.getJSONObject("data"))
+
+            "error" -> fail(m.optString("message", "Terjadi kesalahan di server"))
+        }
+    }
+
+    private fun notifyJoin(name: String) {
+        val manager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val builder = if (Build.VERSION.SDK_INT >= 26) {
+            manager.createNotificationChannel(
+                NotificationChannel("join", "Teman masuk room", NotificationManager.IMPORTANCE_HIGH)
+            )
+            Notification.Builder(appContext, "join")
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(appContext)
+                .setDefaults(Notification.DEFAULT_ALL)
+                .setPriority(Notification.PRIORITY_HIGH)
+        }
+        val open = PendingIntent.getActivity(
+            appContext, 0,
+            Intent(appContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val notification = builder
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setContentTitle("$name masuk room")
+            .setContentText("Room $roomCode")
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .build()
+        manager.notify(name.hashCode(), notification)
+    }
+
+    private fun handleSignal(from: String, data: JSONObject) {
+        when (data.getString("type")) {
+            "offer" -> {
+                val pc = connections[from] ?: createPeer(from) ?: return
+                val offer = SessionDescription(SessionDescription.Type.OFFER, data.getString("sdp"))
+                pc.setRemoteDescription(object : SimpleSdpObserver() {
+                    override fun onSetSuccess() {
+                        main.post { markRemoteReady(from) }
+                        pc.createAnswer(object : SimpleSdpObserver() {
+                            override fun onCreateSuccess(sdp: SessionDescription?) {
+                                if (sdp == null) return
+                                pc.setLocalDescription(SimpleSdpObserver(), sdp)
+                                sendSignal(
+                                    from,
+                                    JSONObject().put("type", "answer").put("sdp", sdp.description)
+                                )
+                            }
+                        }, MediaConstraints())
+                    }
+                }, offer)
+            }
+
+            "answer" -> {
+                val pc = connections[from] ?: return
+                val answer = SessionDescription(SessionDescription.Type.ANSWER, data.getString("sdp"))
+                pc.setRemoteDescription(object : SimpleSdpObserver() {
+                    override fun onSetSuccess() {
+                        main.post { markRemoteReady(from) }
+                    }
+                }, answer)
+            }
+
+            "ice" -> {
+                val c = IceCandidate(
+                    data.optString("sdpMid", ""),
+                    data.getInt("sdpMLineIndex"),
+                    data.getString("candidate")
+                )
+                if (from in remoteReady) {
+                    connections[from]?.addIceCandidate(c)
+                } else {
+                    pendingIce.getOrPut(from) { mutableListOf() }.add(c)
+                }
+            }
+        }
+    }
+
+    private fun markRemoteReady(id: String) {
+        remoteReady.add(id)
+        val pc = connections[id] ?: return
+        pendingIce.remove(id)?.forEach { pc.addIceCandidate(it) }
+    }
+
+    // ---------------------------------------------------------------- WebRTC
+
+    private fun iceServers(): List<PeerConnection.IceServer> {
+        val list = mutableListOf(PeerConnection.IceServer.builder(Config.STUN_URLS).createIceServer())
+        if (Config.TURN_URL.isNotBlank()) {
+            list.add(
+                PeerConnection.IceServer.builder(Config.TURN_URL)
+                    .setUsername(Config.TURN_USER)
+                    .setPassword(Config.TURN_PASS)
+                    .createIceServer()
+            )
+        }
+        return list
+    }
+
+    private fun createPeer(id: String): PeerConnection? {
+        val f = factory ?: return null
+        val config = PeerConnection.RTCConfiguration(iceServers()).apply {
+            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+            continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+        }
+        val observer = object : PeerConnection.Observer {
+            override fun onIceCandidate(candidate: IceCandidate?) {
+                if (candidate == null) return
+                sendSignal(
+                    id,
+                    JSONObject()
+                        .put("type", "ice")
+                        .put("sdpMid", candidate.sdpMid)
+                        .put("sdpMLineIndex", candidate.sdpMLineIndex)
+                        .put("candidate", candidate.sdp)
+                )
+            }
+
+            override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
+                main.post {
+                    if (!active || id !in connections) return@post
+                    when (state) {
+                        PeerConnection.IceConnectionState.CONNECTED,
+                        PeerConnection.IceConnectionState.COMPLETED -> linked.add(id)
+                        PeerConnection.IceConnectionState.FAILED,
+                        PeerConnection.IceConnectionState.DISCONNECTED,
+                        PeerConnection.IceConnectionState.CLOSED -> linked.remove(id)
+                        else -> {}
+                    }
+                    onChange()
+                }
+            }
+
+            override fun onSignalingChange(state: PeerConnection.SignalingState?) {}
+            override fun onIceConnectionReceivingChange(receiving: Boolean) {}
+            override fun onIceGatheringChange(state: PeerConnection.IceGatheringState?) {}
+            override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) {}
+            override fun onAddStream(stream: MediaStream?) {}
+            override fun onRemoveStream(stream: MediaStream?) {}
+            override fun onDataChannel(channel: DataChannel?) {}
+            override fun onRenegotiationNeeded() {}
+        }
+        val pc = f.createPeerConnection(config, observer) ?: return null
+        audioTrack?.let { pc.addTrack(it, listOf("suaraku")) }
+        connections[id] = pc
+        return pc
+    }
+
+    private fun sendOffer(id: String, pc: PeerConnection) {
+        pc.createOffer(object : SimpleSdpObserver() {
+            override fun onCreateSuccess(sdp: SessionDescription?) {
+                if (sdp == null) return
+                pc.setLocalDescription(SimpleSdpObserver(), sdp)
+                sendSignal(id, JSONObject().put("type", "offer").put("sdp", sdp.description))
+            }
+        }, MediaConstraints())
+    }
+
+    private fun sendSignal(to: String, data: JSONObject) {
+        ws?.send(JSONObject().put("type", "signal").put("to", to).put("data", data).toString())
+    }
+
+    private fun normalizeUrl(raw: String): String? {
+        var u = raw.trim().trimEnd('/')
+        if (u.startsWith("https://")) u = "wss://" + u.removePrefix("https://")
+        if (u.startsWith("http://")) u = "ws://" + u.removePrefix("http://")
+        if (!u.startsWith("ws://") && !u.startsWith("wss://")) return null
+        if (u.contains("GANTI-DENGAN")) return null
+        return u
+    }
+}

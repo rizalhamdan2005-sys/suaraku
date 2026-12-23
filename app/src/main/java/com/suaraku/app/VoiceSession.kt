@@ -106,6 +106,22 @@ class VoiceSession(
 
     val chat = mutableListOf<String>()
 
+    /** Nama teman yang sedang mengetik, null kalau tidak ada. */
+    var typing: String? = null
+        private set
+    private var lastTypingSent = 0L
+    private val clearTyping = Runnable {
+        typing = null
+        onChange()
+    }
+
+    fun sendTyping() {
+        val now = System.currentTimeMillis()
+        if (!active || now - lastTypingSent < 2000) return
+        lastTypingSent = now
+        for (id in names.keys) sendSignal(id, JSONObject().put("type", "typing"))
+    }
+
     /** Kirim pesan ke semua orang di room. false kalau belum ada teman. */
     fun sendChat(message: String): Boolean {
         if (!active || names.isEmpty()) return false
@@ -119,6 +135,8 @@ class VoiceSession(
 
     private fun receiveChat(from: String, message: String) {
         val name = names[from] ?: "Teman"
+        main.removeCallbacks(clearTyping)
+        typing = null
         chat.add("$name: $message")
         if (!VoiceService.chatVisible) notifyMessage("Pesan dari $name", message, from.hashCode())
         onChange()
@@ -222,6 +240,8 @@ class VoiceSession(
         hideBubble()
         main.removeCallbacks(levelCheck)
         talking.clear()
+        main.removeCallbacks(clearTyping)
+        typing = null
         ws?.close(1000, "bye")
         ws = null
         for (pc in connections.values) {
@@ -397,6 +417,13 @@ class VoiceSession(
 
     private fun handleSignal(from: String, data: JSONObject) {
         when (data.getString("type")) {
+            "typing" -> {
+                typing = names[from] ?: "Teman"
+                main.removeCallbacks(clearTyping)
+                main.postDelayed(clearTyping, 3000)
+                onChange()
+            }
+
             "chat" -> receiveChat(from, data.optString("text").take(500))
 
             "offer" -> {

@@ -3,6 +3,7 @@ package com.suaraku.app
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -11,11 +12,14 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -34,7 +38,12 @@ class MainActivity : Activity() {
 
     private lateinit var roomCard: LinearLayout
     private lateinit var gameCard: LinearLayout
-    private lateinit var chatText: TextView
+    private lateinit var chatList: LinearLayout
+    private lateinit var typingText: TextView
+    private lateinit var levelText: TextView
+    private lateinit var xpBar: ProgressBar
+    private var renderedChat = -1
+    private var replyTo: String? = null
     private var pages = listOf<View>()
     private var navButtons = listOf<Button>()
     private var currentTab = 0
@@ -92,13 +101,20 @@ class MainActivity : Activity() {
         val root = page()
 
         val profile = card()
-        profile.addView(text("👑 $username", 20f, "#FFE9A3"))
+        profile.addView(text("🎮 PLAYER: $username", 20f, "#00E5FF"))
+        levelText = text("", 14f, "#FFE9A3")
+        profile.addView(levelText, params(8, -2))
+        xpBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+        xpBar.max = 100
+        xpBar.progressTintList = ColorStateList.valueOf(Color.parseColor("#00E5FF"))
+        profile.addView(xpBar, params(6, 10))
+        updateLevel()
         statusText = text("", 14f, "#BFB3D9")
         profile.addView(statusText, params(6, -2))
         root.addView(profile, params(0, -2))
 
         val room = card()
-        room.addView(text("🎧 Room suara", 16f, "#FFFFFF"))
+        room.addView(text("🎧 LOBBY MABAR", 16f, "#FFFFFF"))
         roomInput = field("Kode room", prefs.getString("room", "") ?: "")
         room.addView(roomInput, params(12))
         randomButton = purpleButton("🎲 Acak kode")
@@ -155,31 +171,70 @@ class MainActivity : Activity() {
         root.addView(favorite, params(0, -2))
 
         val members = card()
-        members.addView(text("🎮 MODE GAME", 20f, "#FFE9A3"))
+        members.addView(text("⚔️ SQUAD", 20f, "#FFE9A3"))
         peopleText = text("", 17f, "#FFE9A3")
         members.addView(peopleText, params(10, -2))
         members.addView(muteButton, params(14))
         root.addView(members, params(0, -2))
         gameCard = members
 
-        joinButton = goldButton("Masuk room")
+        joinButton = goldButton("▶ MULAI MABAR")
         joinButton.setOnClickListener { onJoinClicked() }
         root.addView(joinButton, params(18))
 
         val chatCard = card()
         chatCard.addView(text("💬 Chat room", 18f, "#FFFFFF"))
-        chatText = text("", 15f, "#FFFFFF")
-        chatText.gravity = Gravity.START
-        chatCard.addView(chatText, params(12, -2))
+        chatList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        renderedChat = -1
+        replyTo = null
+        chatCard.addView(chatList, params(12, -2))
+        typingText = text("", 12f, "#00E5FF")
+        chatCard.addView(typingText, params(6, -2))
+
+        val replyText = text("", 12f, "#BFB3D9")
+        replyText.visibility = View.GONE
+        replyText.setOnClickListener {
+            replyTo = null
+            replyText.visibility = View.GONE
+        }
+        chatCard.addView(replyText, params(8, -2))
+        chatList.tag = replyText
+
         val message = field("Tulis pesan", "")
-        chatCard.addView(message, params(14))
+        message.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) {
+                if (!t.isNullOrEmpty()) VoiceService.session?.sendTyping()
+            }
+            override fun afterTextChanged(t: Editable?) {}
+        })
+
+        fun send(value: String): Boolean {
+            val quote = replyTo
+            val full = if (quote != null) "↪ $quote\n$value" else value
+            if (VoiceService.session?.sendChat(full) != true) {
+                toast("Masuk room dulu dan tunggu teman masuk")
+                return false
+            }
+            replyTo = null
+            replyText.visibility = View.GONE
+            addXp(1)
+            return true
+        }
+
+        val quick = LinearLayout(this)
+        for (emoji in listOf("😂", "🔥", "👍", "❤️", "GG")) {
+            val b = purpleButton(emoji)
+            b.setPadding(0, 0, 0, 0)
+            b.setOnClickListener { send(emoji) }
+            quick.addView(b, LinearLayout.LayoutParams(0, dp(44), 1f).apply { setMargins(dp(2), 0, dp(2), 0) })
+        }
+        chatCard.addView(quick, params(10, -2))
+        chatCard.addView(message, params(10))
         val sendButton = goldButton("Kirim")
         sendButton.setOnClickListener {
             val value = message.text.toString().trim()
-            if (value.isNotEmpty()) {
-                if (VoiceService.session?.sendChat(value) == true) message.setText("")
-                else toast("Masuk room dulu dan tunggu teman masuk")
-            }
+            if (value.isNotEmpty() && send(value)) message.setText("")
         }
         chatCard.addView(sendButton, params(10))
         root.addView(chatCard, params(0, -2))
@@ -216,12 +271,12 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.parseColor("#07060D"))
             setPadding(dp(4), dp(6), dp(4), dp(6))
         }
-        navButtons = listOf("Beranda", "Chat", "Favorit", "Profil", "Video").mapIndexed { index, label ->
+        navButtons = listOf("🎮\nVoice Game", "💬\nChat", "⭐\nFavorit", "👤\nProfil", "📹\nVideo").mapIndexed { index, label ->
             val item = purpleButton(label)
             item.textSize = 12f
             item.setPadding(0, 0, 0, 0)
             item.setOnClickListener { if (index == 4) openVideo() else openTab(index) }
-            nav.addView(item, LinearLayout.LayoutParams(0, dp(48), 1f).apply { setMargins(dp(2), 0, dp(2), 0) })
+            nav.addView(item, LinearLayout.LayoutParams(0, dp(56), 1f).apply { setMargins(dp(2), 0, dp(2), 0) })
             item
         }
         val scroll = ScrollView(this).apply {
@@ -257,7 +312,7 @@ class MainActivity : Activity() {
                 Intent(this, VideoActivity::class.java)
                     .putExtra("server", serverUrl)
                     .putExtra("room", code)
-                    .putExtra("name", username)
+                    .putExtra("name", displayName())
             )
         }
     }
@@ -280,7 +335,7 @@ class MainActivity : Activity() {
         logo.elevation = dp(12).toFloat()
         addView(logo, LinearLayout.LayoutParams(dp(96), dp(96)).apply { gravity = Gravity.CENTER_HORIZONTAL })
 
-        val title = text("✦ RyyVerse ✦", 36f, "#FFFFFF")
+        val title = text("VOICE GAME 🔥", 34f, "#FFFFFF")
         title.setTypeface(Typeface.SERIF, Typeface.BOLD)
         title.paint.shader = LinearGradient(
             0f, 0f, dp(320).toFloat(), 0f,
@@ -314,7 +369,7 @@ class MainActivity : Activity() {
     private fun card() = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(18), dp(18), dp(18), dp(18))
-        background = gradient("#2EFFFFFF", "#12FFFFFF", 22).apply { setStroke(dp(1), Color.parseColor("#66E6C068")) }
+        background = gradient("#2EFFFFFF", "#12FFFFFF", 22).apply { setStroke(dp(2), Color.parseColor("#9900E5FF")) }
     }
 
     private fun text(value: String, size: Float, color: String) = TextView(this).apply {
@@ -373,16 +428,71 @@ class MainActivity : Activity() {
         if (!::joinButton.isInitialized) return
         val s = VoiceService.session
         val active = s?.active == true
-        joinButton.text = if (active) "Keluar dari room" else "Masuk room"
+        joinButton.text = if (active) "⏹ Keluar dari room" else "▶ MULAI MABAR"
         gameCard.visibility = if (active) View.VISIBLE else View.GONE
         roomCard.visibility = if (active) View.GONE else View.VISIBLE
-        chatText.text = s?.chat?.takeLast(50)?.joinToString("\n\n")?.ifEmpty { null } ?: "Belum ada pesan"
+        renderChat(s?.chat ?: emptyList<String>())
+        typingText.text = s?.typing?.let { "$it sedang mengetik…" } ?: ""
         muteButton.text = if (s?.muted == true) "🔇 Nyalakan mic" else "🎤 Mute mic"
         statusText.text = s?.status ?: VoiceService.lastStatus ?: "Belum terhubung"
         peopleText.text = if (active) s!!.participants().joinToString("\n") else "Belum ada siapa-siapa"
         roomInput.isEnabled = !active
         randomButton.visibility = if (active) View.GONE else View.VISIBLE
         logoutButton.visibility = if (active) View.GONE else View.VISIBLE
+    }
+
+    /** Pesan sendiri di kanan, pesan teman di kiri. Ketuk pesan untuk membalas. */
+    private fun renderChat(chat: List<String>) {
+        if (chat.size == renderedChat) return
+        renderedChat = chat.size
+        chatList.removeAllViews()
+        if (chat.isEmpty()) {
+            chatList.addView(text("Belum ada pesan", 14f, "#BFB3D9"))
+            return
+        }
+        val replyText = chatList.tag as TextView
+        for (line in chat.takeLast(50)) {
+            val mine = line.startsWith("Kamu: ")
+            val bubble = text(if (mine) line.removePrefix("Kamu: ") else line, 15f, "#FFFFFF")
+            bubble.gravity = Gravity.START
+            bubble.setPadding(dp(12), dp(8), dp(12), dp(8))
+            bubble.background =
+                if (mine) gradient("#0E7C9B", "#5B2A9D", 16) else gradient("#33FFFFFF", "#22FFFFFF", 16)
+            bubble.setOnClickListener {
+                val quote = line.substringAfterLast("\n").take(40)
+                replyTo = quote
+                replyText.text = "↪ Membalas: $quote  (ketuk untuk batal)"
+                replyText.visibility = View.VISIBLE
+            }
+            chatList.addView(bubble, LinearLayout.LayoutParams(-2, -2).apply {
+                topMargin = dp(8)
+                gravity = if (mine) Gravity.END else Gravity.START
+            })
+        }
+    }
+
+    // ---------------------------------------------------------------- level
+
+    private fun level() = prefs.getInt("xp", 0) / 100 + 1
+
+    private fun title() = when {
+        level() >= 10 -> "Legend"
+        level() >= 5 -> "Pro"
+        else -> "Pemula"
+    }
+
+    /** Nama yang dilihat teman, lengkap dengan level. */
+    private fun displayName() = "Lv${level()} $username"
+
+    private fun addXp(amount: Int) {
+        prefs.edit().putInt("xp", prefs.getInt("xp", 0) + amount).apply()
+        updateLevel()
+    }
+
+    private fun updateLevel() {
+        val xp = prefs.getInt("xp", 0)
+        levelText.text = "LVL ${level()} ${title()}  •  ${xp % 100}/100 XP"
+        xpBar.progress = xp % 100
     }
 
     private fun onJoinClicked() {
@@ -417,11 +527,12 @@ class MainActivity : Activity() {
     }
 
     private fun startVoice() {
+        addXp(10)
         val intent = Intent(this, VoiceService::class.java)
             .setAction(VoiceService.ACTION_START)
             .putExtra(VoiceService.EXTRA_SERVER, serverUrl)
             .putExtra(VoiceService.EXTRA_ROOM, roomInput.text.toString().trim())
-            .putExtra(VoiceService.EXTRA_NAME, username)
+            .putExtra(VoiceService.EXTRA_NAME, displayName())
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
     }
 }

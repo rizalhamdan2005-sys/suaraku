@@ -52,6 +52,22 @@ class MainActivity : Activity() {
         window.statusBarColor = Color.parseColor("#3B1670")
         window.navigationBarColor = Color.parseColor("#07060D")
         if (username.isEmpty()) showLogin() else showHome()
+        openInvite()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        openInvite()
+    }
+
+    /** Dibuka dari notifikasi ajakan: isi kode room otomatis. */
+    private fun openInvite() {
+        val code = intent.getStringExtra("room") ?: return
+        if (!::roomInput.isInitialized || VoiceService.session?.active == true) return
+        intent.removeExtra("room")
+        roomInput.setText(code)
+        openTab(0)
     }
 
     override fun onStart() {
@@ -60,6 +76,7 @@ class MainActivity : Activity() {
         VoiceService.chatVisible = false
         render()
         Updater.check(this)
+        Push.sync(this, favorites())
     }
 
     override fun onStop() {
@@ -124,6 +141,11 @@ class MainActivity : Activity() {
                 toast("Isi kode room dulu")
             } else {
                 saveFavorites(favorites() + code)
+                if (Build.VERSION.SDK_INT >= 33 &&
+                    checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 3)
+                }
                 showHome()
                 render()
             }
@@ -274,6 +296,7 @@ class MainActivity : Activity() {
             .putStringSet("favorites", HashSet(codes))
             .putString("room", roomInput.text.toString().trim())
             .apply()
+        Push.sync(this, codes)
     }
 
     private fun page() = LinearLayout(this).apply {
@@ -457,6 +480,7 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(code, permissions, results)
+        if (code != 1) return
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             startVoice()
         } else {

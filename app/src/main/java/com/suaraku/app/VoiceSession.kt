@@ -104,6 +104,26 @@ class VoiceSession(
     private val remoteReady = HashSet<String>()                  // remote description sudah terpasang
     private val pendingIce = HashMap<String, MutableList<IceCandidate>>()
 
+    val chat = mutableListOf<String>()
+
+    /** Kirim pesan ke semua orang di room. false kalau belum ada teman. */
+    fun sendChat(message: String): Boolean {
+        if (!active || names.isEmpty()) return false
+        for (id in names.keys) {
+            sendSignal(id, JSONObject().put("type", "chat").put("text", message))
+        }
+        chat.add("Kamu: $message")
+        onChange()
+        return true
+    }
+
+    private fun receiveChat(from: String, message: String) {
+        val name = names[from] ?: "Teman"
+        chat.add("$name: $message")
+        if (!VoiceService.chatVisible) notifyMessage("Pesan dari $name", message, from.hashCode())
+        onChange()
+    }
+
     fun participants(): List<String> {
         val me = if ("me" in talking && !muted) "🗣️ " else ""
         val list = mutableListOf(me + "Kamu ($myName)" + if (muted) "  (mute)" else "")
@@ -344,10 +364,14 @@ class VoiceSession(
     }
 
     private fun notifyJoin(name: String) {
+        notifyMessage("$name masuk room", "Room $roomCode", name.hashCode())
+    }
+
+    private fun notifyMessage(title: String, body: String, notifId: Int) {
         val manager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val builder = if (Build.VERSION.SDK_INT >= 26) {
             manager.createNotificationChannel(
-                NotificationChannel("join", "Teman masuk room", NotificationManager.IMPORTANCE_HIGH)
+                NotificationChannel("join", "Teman & pesan", NotificationManager.IMPORTANCE_HIGH)
             )
             Notification.Builder(appContext, "join")
         } else {
@@ -363,16 +387,18 @@ class VoiceSession(
         )
         val notification = builder
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle("$name masuk room")
-            .setContentText("Room $roomCode")
+            .setContentTitle(title)
+            .setContentText(body)
             .setContentIntent(open)
             .setAutoCancel(true)
             .build()
-        manager.notify(name.hashCode(), notification)
+        manager.notify(notifId, notification)
     }
 
     private fun handleSignal(from: String, data: JSONObject) {
         when (data.getString("type")) {
+            "chat" -> receiveChat(from, data.optString("text").take(500))
+
             "offer" -> {
                 val pc = connections[from] ?: createPeer(from) ?: return
                 val offer = SessionDescription(SessionDescription.Type.OFFER, data.getString("sdp"))

@@ -33,6 +33,9 @@ class VoiceService : Service() {
         private const val NOTIF_ID = 42
 
         @Volatile
+        var chatVisible = false
+
+        @Volatile
         var session: VoiceSession? = null
 
         @Volatile

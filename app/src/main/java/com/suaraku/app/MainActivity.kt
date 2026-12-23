@@ -32,6 +32,13 @@ class MainActivity : Activity() {
     private lateinit var statusText: TextView
     private lateinit var peopleText: TextView
 
+    private lateinit var roomCard: LinearLayout
+    private lateinit var gameCard: LinearLayout
+    private lateinit var chatText: TextView
+    private var pages = listOf<View>()
+    private var navButtons = listOf<Button>()
+    private var currentTab = 0
+
     private val prefs by lazy { getSharedPreferences("suaraku", MODE_PRIVATE) }
     private val username get() = prefs.getString("name", "") ?: ""
 
@@ -45,11 +52,13 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         VoiceService.listener = { runOnUiThread { render() } }
+        VoiceService.chatVisible = currentTab == 1
         render()
     }
 
     override fun onStop() {
         VoiceService.listener = null
+        VoiceService.chatVisible = false
         super.onStop()
     }
 
@@ -82,12 +91,6 @@ class MainActivity : Activity() {
     private fun showHome() {
         val root = page()
 
-        val video = purpleButton("📹 Video Call")
-        video.setOnClickListener { openVideo() }
-        root.addView(video, 0, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(44)).apply {
-            gravity = Gravity.END
-        })
-
         val profile = card()
         profile.addView(text("👑 $username", 20f, "#FFE9A3"))
         statusText = text("", 14f, "#BFB3D9")
@@ -116,15 +119,12 @@ class MainActivity : Activity() {
         val invite = purpleButton("📨 Undang teman")
         invite.setOnClickListener { share() }
         room.addView(invite, params(10))
-        joinButton = goldButton("Masuk room")
-        joinButton.setOnClickListener { onJoinClicked() }
-        room.addView(joinButton, params(18))
         muteButton = purpleButton("Mute mic")
         muteButton.setOnClickListener {
             startService(Intent(this, VoiceService::class.java).setAction(VoiceService.ACTION_MUTE))
         }
-        room.addView(muteButton, params(10))
-        root.addView(room, params(16, -2))
+        root.addView(room, params(0, -2))
+        roomCard = room
 
         val favorite = card()
         favorite.addView(text("⭐ Room favorit", 16f, "#FFFFFF"))
@@ -138,6 +138,7 @@ class MainActivity : Activity() {
                     toast("Keluar dari room dulu")
                 } else {
                     roomInput.setText(code)
+                    openTab(0)
                 }
             }
             item.setOnLongClickListener {
@@ -151,13 +152,37 @@ class MainActivity : Activity() {
         if (favorites().isNotEmpty()) {
             favorite.addView(text("Tahan lama untuk menghapus", 12f, "#7D7396"), params(8, -2))
         }
-        root.addView(favorite, params(16, -2))
+        root.addView(favorite, params(0, -2))
 
         val members = card()
-        members.addView(text("👥 Di dalam room", 16f, "#FFFFFF"))
+        members.addView(text("🎮 MODE GAME", 20f, "#FFE9A3"))
         peopleText = text("", 17f, "#FFE9A3")
         members.addView(peopleText, params(10, -2))
-        root.addView(members, params(16, -2))
+        members.addView(muteButton, params(14))
+        root.addView(members, params(0, -2))
+        gameCard = members
+
+        joinButton = goldButton("Masuk room")
+        joinButton.setOnClickListener { onJoinClicked() }
+        root.addView(joinButton, params(18))
+
+        val chatCard = card()
+        chatCard.addView(text("💬 Chat room", 18f, "#FFFFFF"))
+        chatText = text("", 15f, "#FFFFFF")
+        chatText.gravity = Gravity.START
+        chatCard.addView(chatText, params(12, -2))
+        val message = field("Tulis pesan", "")
+        chatCard.addView(message, params(14))
+        val sendButton = goldButton("Kirim")
+        sendButton.setOnClickListener {
+            val value = message.text.toString().trim()
+            if (value.isNotEmpty()) {
+                if (VoiceService.session?.sendChat(value) == true) message.setText("")
+                else toast("Masuk room dulu dan tunggu teman masuk")
+            }
+        }
+        chatCard.addView(sendButton, params(10))
+        root.addView(chatCard, params(0, -2))
 
         logoutButton = purpleButton("Ganti username")
         logoutButton.setOnClickListener {
@@ -165,7 +190,61 @@ class MainActivity : Activity() {
             showLogin()
         }
         root.addView(logoutButton, params(20))
-        show(root)
+
+        val home = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        for (view in listOf<View>(profile, room, members, joinButton)) {
+            val lp = view.layoutParams
+            root.removeView(view)
+            home.addView(view, lp)
+        }
+        root.addView(home, root.indexOfChild(chatCard), params(0, -2))
+        val account = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        for (view in listOf<View>(logoutButton)) {
+            val lp = view.layoutParams
+            root.removeView(view)
+            account.addView(view, lp)
+        }
+        account.addView(text("👑 $username", 22f, "#FFE9A3"), 0)
+        root.addView(account, params(0, -2))
+        pages = listOf(home, chatCard, favorite, account)
+        showWithNav(root)
+    }
+
+    private fun showWithNav(root: View) {
+        val nav = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(Color.parseColor("#07060D"))
+            setPadding(dp(4), dp(6), dp(4), dp(6))
+        }
+        navButtons = listOf("Beranda", "Chat", "Favorit", "Profil", "Video").mapIndexed { index, label ->
+            val item = purpleButton(label)
+            item.textSize = 12f
+            item.setPadding(0, 0, 0, 0)
+            item.setOnClickListener { if (index == 4) openVideo() else openTab(index) }
+            nav.addView(item, LinearLayout.LayoutParams(0, dp(48), 1f).apply { setMargins(dp(2), 0, dp(2), 0) })
+            item
+        }
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(root)
+        }
+        setContentView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(Color.parseColor("#3B1670"), Color.parseColor("#150C2E"), Color.parseColor("#07060D"))
+            )
+            addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+            addView(nav, LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        })
+        openTab(currentTab)
+    }
+
+    private fun openTab(index: Int) {
+        currentTab = index
+        VoiceService.chatVisible = index == 1
+        pages.forEachIndexed { i, page -> page.visibility = if (i == index) View.VISIBLE else View.GONE }
+        navButtons.forEachIndexed { i, b -> b.alpha = if (i == index) 1f else 0.55f }
     }
 
     private fun openVideo() {
@@ -294,7 +373,9 @@ class MainActivity : Activity() {
         val s = VoiceService.session
         val active = s?.active == true
         joinButton.text = if (active) "Keluar dari room" else "Masuk room"
-        muteButton.visibility = if (active) View.VISIBLE else View.GONE
+        gameCard.visibility = if (active) View.VISIBLE else View.GONE
+        roomCard.visibility = if (active) View.GONE else View.VISIBLE
+        chatText.text = s?.chat?.takeLast(50)?.joinToString("\n\n")?.ifEmpty { null } ?: "Belum ada pesan"
         muteButton.text = if (s?.muted == true) "🔇 Nyalakan mic" else "🎤 Mute mic"
         statusText.text = s?.status ?: VoiceService.lastStatus ?: "Belum terhubung"
         peopleText.text = if (active) s!!.participants().joinToString("\n") else "Belum ada siapa-siapa"

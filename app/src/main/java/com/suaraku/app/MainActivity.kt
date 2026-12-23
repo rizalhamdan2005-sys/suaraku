@@ -11,7 +11,6 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
-import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
@@ -23,21 +22,24 @@ import android.widget.Toast
 
 class MainActivity : Activity() {
 
-    private lateinit var serverInput: EditText
+    private val serverUrl = "https://suaraku-beta.vercel.app"
+
     private lateinit var roomInput: EditText
-    private lateinit var nameInput: EditText
     private lateinit var joinButton: Button
     private lateinit var muteButton: Button
+    private lateinit var randomButton: Button
+    private lateinit var logoutButton: Button
     private lateinit var statusText: TextView
     private lateinit var peopleText: TextView
 
     private val prefs by lazy { getSharedPreferences("suaraku", MODE_PRIVATE) }
+    private val username get() = prefs.getString("name", "") ?: ""
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = Color.parseColor("#2A1450")
+        window.statusBarColor = Color.parseColor("#3B1670")
         window.navigationBarColor = Color.parseColor("#07060D")
-        setContentView(buildUi())
+        if (username.isEmpty()) showLogin() else showHome()
     }
 
     override fun onStart() {
@@ -55,143 +57,182 @@ class MainActivity : Activity() {
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
-    private fun buildUi(): View {
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(40), dp(20), dp(24))
-        }
-
-        root.addView(TextView(this).apply {
-            text = "✦ RyyVerse ✦"
-            textSize = 36f
-            gravity = Gravity.CENTER
-            setTypeface(Typeface.SERIF, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            paint.shader = LinearGradient(
-                0f, 0f, dp(320).toFloat(), 0f,
-                intArrayOf(Color.parseColor("#B8862B"), Color.parseColor("#FFF1B8"), Color.parseColor("#B8862B")),
-                null, Shader.TileMode.CLAMP
-            )
-        })
-        root.addView(TextView(this).apply {
-            text = "Ngobrol suara bareng teman, tetap jalan saat main game."
-            textSize = 13f
-            gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#BFB3D9"))
-            setPadding(0, dp(6), 0, dp(24))
-        })
-
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(8), dp(16), dp(18))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(20).toFloat()
-                setColor(Color.parseColor("#22FFFFFF"))
-                setStroke(dp(1), Color.parseColor("#66E6C068"))
+    private fun showLogin() {
+        val root = page()
+        val card = card()
+        card.addView(text("👋 Selamat datang", 20f, "#FFFFFF"))
+        val input = field("Username kamu", "")
+        card.addView(input, params(16))
+        val button = goldButton("Masuk  ➜")
+        button.setOnClickListener {
+            val name = input.text.toString().trim()
+            if (name.isEmpty()) {
+                toast("Isi username dulu")
+            } else {
+                prefs.edit().putString("name", name).apply()
+                showHome()
+                render()
             }
         }
+        card.addView(button, params(18))
+        root.addView(card, params(0, -2))
+        show(root)
+    }
 
-        serverInput = field("Alamat server", prefs.getString("server", Config.DEFAULT_SERVER)!!)
-        serverInput.inputType = InputType.TYPE_TEXT_VARIATION_URI
-        roomInput = field("Kode room (bagikan ke teman)", prefs.getString("room", "")!!)
-        nameInput = field("Namamu", prefs.getString("name", "")!!)
-        card.addView(label("SERVER"))
-        card.addView(serverInput)
-        card.addView(label("ROOM"))
-        card.addView(roomInput)
-        card.addView(label("NAMA"))
-        card.addView(nameInput)
-        root.addView(card)
+    private fun showHome() {
+        val root = page()
 
-        joinButton = Button(this).apply {
-            setOnClickListener { onJoinClicked() }
-            styleButton(this, "#C9962E", "#FFE9A3")
-            setTextColor(Color.parseColor("#1A1029"))
-            setTypeface(typeface, Typeface.BOLD)
+        val profile = card()
+        profile.addView(text("👑 $username", 20f, "#FFE9A3"))
+        statusText = text("", 14f, "#BFB3D9")
+        profile.addView(statusText, params(6, -2))
+        root.addView(profile, params(0, -2))
+
+        val room = card()
+        room.addView(text("🎧 Room suara", 16f, "#FFFFFF"))
+        roomInput = field("Kode room", prefs.getString("room", "") ?: "")
+        room.addView(roomInput, params(12))
+        randomButton = purpleButton("🎲 Acak kode")
+        randomButton.setOnClickListener { roomInput.setText((100000..999999).random().toString()) }
+        room.addView(randomButton, params(10))
+        val invite = purpleButton("📨 Undang teman")
+        invite.setOnClickListener { share() }
+        room.addView(invite, params(10))
+        joinButton = goldButton("Masuk room")
+        joinButton.setOnClickListener { onJoinClicked() }
+        room.addView(joinButton, params(18))
+        muteButton = purpleButton("Mute mic")
+        muteButton.setOnClickListener {
+            startService(Intent(this, VoiceService::class.java).setAction(VoiceService.ACTION_MUTE))
         }
-        root.addView(joinButton, buttonParams(top = 22))
+        room.addView(muteButton, params(10))
+        root.addView(room, params(16, -2))
 
-        muteButton = Button(this).apply {
-            setOnClickListener {
-                startService(Intent(this@MainActivity, VoiceService::class.java).setAction(VoiceService.ACTION_MUTE))
-            }
-            styleButton(this, "#4B2A85", "#7B45B8")
+        val members = card()
+        members.addView(text("👥 Di dalam room", 16f, "#FFFFFF"))
+        peopleText = text("", 17f, "#FFE9A3")
+        members.addView(peopleText, params(10, -2))
+        root.addView(members, params(16, -2))
+
+        logoutButton = purpleButton("Ganti username")
+        logoutButton.setOnClickListener {
+            prefs.edit().remove("name").apply()
+            showLogin()
         }
-        root.addView(muteButton, buttonParams(top = 10))
+        root.addView(logoutButton, params(20))
+        show(root)
+    }
 
-        statusText = TextView(this).apply {
-            textSize = 15f
-            gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#E6C068"))
-            setPadding(0, dp(20), 0, dp(8))
-        }
-        root.addView(statusText)
+    private fun page() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(20), dp(28), dp(20), dp(24))
 
-        peopleText = TextView(this).apply {
-            textSize = 17f
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            setLineSpacing(0f, 1.3f)
-        }
-        root.addView(peopleText)
+        val logo = text("🎙️", 42f, "#FFFFFF")
+        logo.background = gradient("#7B45B8", "#2A1450", 50).apply { setStroke(dp(3), Color.parseColor("#E6C068")) }
+        logo.elevation = dp(12).toFloat()
+        addView(logo, LinearLayout.LayoutParams(dp(96), dp(96)).apply { gravity = Gravity.CENTER_HORIZONTAL })
 
-        return ScrollView(this).apply {
+        val title = text("✦ RyyVerse ✦", 36f, "#FFFFFF")
+        title.setTypeface(Typeface.SERIF, Typeface.BOLD)
+        title.paint.shader = LinearGradient(
+            0f, 0f, dp(320).toFloat(), 0f,
+            intArrayOf(Color.parseColor("#B8862B"), Color.parseColor("#FFF1B8"), Color.parseColor("#B8862B")),
+            null, Shader.TileMode.CLAMP
+        )
+        addView(title, params(14, -2))
+        addView(text("Ngobrol bareng, tetap jalan saat main game", 13f, "#BFB3D9"), params(4, -2))
+        addView(View(context), params(0, 22))
+    }
+
+    private fun show(root: View) {
+        setContentView(ScrollView(this).apply {
             background = GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(Color.parseColor("#2A1450"), Color.parseColor("#120B26"), Color.parseColor("#07060D"))
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(Color.parseColor("#3B1670"), Color.parseColor("#150C2E"), Color.parseColor("#07060D"))
             )
             isFillViewport = true
             addView(root)
-        }
+        })
+        root.alpha = 0f
+        root.translationY = dp(30).toFloat()
+        root.animate().alpha(1f).translationY(0f).setDuration(500).start()
     }
 
-    private fun label(text: String) = TextView(this).apply {
-        this.text = text
-        textSize = 11f
-        letterSpacing = 0.2f
-        setTextColor(Color.parseColor("#E6C068"))
-        setPadding(dp(2), dp(12), 0, dp(6))
+    private fun gradient(start: String, end: String, radius: Int) = GradientDrawable(
+        GradientDrawable.Orientation.LEFT_RIGHT,
+        intArrayOf(Color.parseColor(start), Color.parseColor(end))
+    ).apply { cornerRadius = dp(radius).toFloat() }
+
+    private fun card() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(18), dp(18), dp(18), dp(18))
+        background = gradient("#2EFFFFFF", "#12FFFFFF", 22).apply { setStroke(dp(1), Color.parseColor("#66E6C068")) }
+    }
+
+    private fun text(value: String, size: Float, color: String) = TextView(this).apply {
+        text = value
+        textSize = size
+        gravity = Gravity.CENTER
+        setTextColor(Color.parseColor(color))
     }
 
     private fun field(hint: String, value: String) = EditText(this).apply {
         this.hint = hint
         setText(value)
         setSingleLine()
+        gravity = Gravity.CENTER
         setTextColor(Color.WHITE)
         setHintTextColor(Color.parseColor("#7D7396"))
-        setPadding(dp(14), dp(12), dp(14), dp(12))
-        background = GradientDrawable().apply {
-            cornerRadius = dp(12).toFloat()
-            setColor(Color.parseColor("#99000000"))
-            setStroke(dp(1), Color.parseColor("#44B794F6"))
+        background = gradient("#99000000", "#99000000", 14).apply { setStroke(dp(1), Color.parseColor("#66B794F6")) }
+    }
+
+    private fun button(value: String, start: String, end: String) = Button(this).apply {
+        text = value
+        isAllCaps = false
+        textSize = 16f
+        setTextColor(Color.WHITE)
+        background = gradient(start, end, 26)
+    }
+
+    private fun goldButton(value: String) = button(value, "#C9962E", "#FFE9A3").apply {
+        setTextColor(Color.parseColor("#1A1029"))
+        setTypeface(typeface, Typeface.BOLD)
+    }
+
+    private fun purpleButton(value: String) = button(value, "#4B2A85", "#7B45B8")
+
+    private fun params(top: Int, height: Int = 52) = LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT,
+        if (height < 0) height else dp(height)
+    ).apply { topMargin = dp(top) }
+
+    private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+
+    private fun share() {
+        val code = roomInput.text.toString().trim()
+        if (code.isEmpty()) {
+            toast("Isi atau acak kode room dulu")
+            return
         }
+        val send = Intent(Intent.ACTION_SEND).setType("text/plain")
+            .putExtra(Intent.EXTRA_TEXT, "Ayo ngobrol di RyyVerse! Kode room: $code")
+        startActivity(Intent.createChooser(send, "Undang teman"))
     }
-
-    private fun styleButton(b: Button, start: String, end: String) {
-        b.setTextColor(Color.WHITE)
-        b.isAllCaps = false
-        b.textSize = 16f
-        b.background = GradientDrawable(
-            GradientDrawable.Orientation.LEFT_RIGHT,
-            intArrayOf(Color.parseColor(start), Color.parseColor(end))
-        ).apply { cornerRadius = dp(26).toFloat() }
-    }
-
-    private fun buttonParams(top: Int) = LinearLayout.LayoutParams(
-        LinearLayout.LayoutParams.MATCH_PARENT, dp(52)
-    ).apply { topMargin = dp(top); gravity = Gravity.CENTER }
 
     // ---------------------------------------------------------------- logika
 
     private fun render() {
+        if (!::joinButton.isInitialized) return
         val s = VoiceService.session
         val active = s?.active == true
         joinButton.text = if (active) "Keluar dari room" else "Masuk room"
         muteButton.visibility = if (active) View.VISIBLE else View.GONE
-        muteButton.text = if (s?.muted == true) "Nyalakan mic" else "Mute mic"
+        muteButton.text = if (s?.muted == true) "🔇 Nyalakan mic" else "🎤 Mute mic"
         statusText.text = s?.status ?: VoiceService.lastStatus ?: "Belum terhubung"
-        peopleText.text = if (active) s!!.participants().joinToString("\n") else ""
-        for (e in listOf(serverInput, roomInput, nameInput)) e.isEnabled = !active
+        peopleText.text = if (active) s!!.participants().joinToString("\n") else "Belum ada siapa-siapa"
+        roomInput.isEnabled = !active
+        randomButton.visibility = if (active) View.GONE else View.VISIBLE
+        logoutButton.visibility = if (active) View.GONE else View.VISIBLE
     }
 
     private fun onJoinClicked() {
@@ -199,14 +240,12 @@ class MainActivity : Activity() {
             startService(Intent(this, VoiceService::class.java).setAction(VoiceService.ACTION_STOP))
             return
         }
-        val server = serverInput.text.toString().trim()
         val room = roomInput.text.toString().trim()
-        val name = nameInput.text.toString().trim()
-        if (server.isEmpty() || room.isEmpty() || name.isEmpty()) {
-            Toast.makeText(this, "Isi server, kode room, dan namamu dulu", Toast.LENGTH_SHORT).show()
+        if (room.isEmpty()) {
+            toast("Isi kode room dulu")
             return
         }
-        prefs.edit().putString("server", server).putString("room", room).putString("name", name).apply()
+        prefs.edit().putString("room", room).apply()
 
         val needed = mutableListOf(Manifest.permission.RECORD_AUDIO)
         if (Build.VERSION.SDK_INT >= 33) needed.add(Manifest.permission.POST_NOTIFICATIONS)
@@ -219,16 +258,16 @@ class MainActivity : Activity() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             startVoice()
         } else {
-            Toast.makeText(this, "Izin mikrofon dibutuhkan untuk bicara", Toast.LENGTH_LONG).show()
+            toast("Izin mikrofon dibutuhkan untuk bicara")
         }
     }
 
     private fun startVoice() {
         val intent = Intent(this, VoiceService::class.java)
             .setAction(VoiceService.ACTION_START)
-            .putExtra(VoiceService.EXTRA_SERVER, serverInput.text.toString().trim())
+            .putExtra(VoiceService.EXTRA_SERVER, serverUrl)
             .putExtra(VoiceService.EXTRA_ROOM, roomInput.text.toString().trim())
-            .putExtra(VoiceService.EXTRA_NAME, nameInput.text.toString().trim())
+            .putExtra(VoiceService.EXTRA_NAME, username)
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
     }
 }

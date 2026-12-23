@@ -14,6 +14,45 @@ const wss = new WebSocketServer({ server });
 const rooms = new Map(); // kode room -> Map(id -> { ws, name })
 let counter = 0;
 
+// ---- notifikasi "teman masuk room" lewat Firebase ----
+let messaging = null;
+try {
+  const { initializeApp, cert } = require("firebase-admin/app");
+  const { getMessaging } = require("firebase-admin/messaging");
+  const key = process.env.FIREBASE_SERVICE_ACCOUNT;
+  if (key) {
+    initializeApp({ credential: cert(JSON.parse(key)) });
+    messaging = getMessaging();
+  } else {
+    console.log("FIREBASE_SERVICE_ACCOUNT belum diisi, notifikasi mati");
+  }
+} catch (e) {
+  console.error("Firebase gagal disiapkan:", e.message);
+}
+
+const lastNotif = new Map(); // room + nama -> waktu notif terakhir
+
+// Harus sama persis dengan fungsi topic() di PushService.kt
+function topic(room) {
+  return "room_" + room.trim().toLowerCase().slice(0, 40).replace(/[^a-z0-9_-]/g, "_");
+}
+
+function notifyRoom(fullRoom, name) {
+  if (!messaging) return;
+  const video = fullRoom.startsWith("video-");
+  const room = video ? fullRoom.slice(6) : fullRoom;
+  const key = fullRoom + "|" + name;
+  if (Date.now() - (lastNotif.get(key) || 0) < 60000) return; // anti spam saat sambung ulang
+  lastNotif.set(key, Date.now());
+  messaging
+    .send({
+      topic: topic(room),
+      data: { room, name, kind: video ? "video" : "voice" },
+      android: { priority: "high", ttl: 60000 },
+    })
+    .catch((e) => console.error("Notif gagal:", e.message));
+}
+
 function send(ws, obj) {
   if (ws.readyState === 1) ws.send(JSON.stringify(obj));
 }
@@ -43,7 +82,7 @@ wss.on("connection", (ws) => {
 
     if (msg.type === "join") {
       if (ws.meta.room) return;
-      const room = String(msg.room || "").trim().toLowerCase().slice(0, 40);
+      const room = String(msg.room || "").trim().toLowerCase().slice(0, 46);
       const name = String(msg.name || "Tamu").trim().slice(0, 20) || "Tamu";
       if (!room) return send(ws, { type: "error", message: "Kode room kosong" });
 
@@ -58,6 +97,7 @@ wss.on("connection", (ws) => {
       ws.meta = { room, id };
 
       send(ws, { type: "joined", id, peers });
+      notifyRoom(room, name);
       for (const [pid, m] of members) {
         if (pid !== id) send(m.ws, { type: "peer-joined", id, name });
       }

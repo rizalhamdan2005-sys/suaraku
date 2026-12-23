@@ -2,14 +2,19 @@ package com.suaraku.app
 
 import android.Manifest
 import android.app.Activity
+import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
 import android.media.AudioManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Rational
 import android.view.Gravity
+import android.view.View
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
@@ -26,8 +31,21 @@ import org.webrtc.*
 import org.webrtc.audio.JavaAudioDeviceModule
 import java.util.concurrent.TimeUnit
 
-/** Video call berdua. Terpisah dari room suara, memakai server sinyal yang sama. */
+/** Video call grup (maks 5 orang, mesh). Terpisah dari room suara, memakai server sinyal yang sama. */
 class VideoActivity : Activity() {
+
+    companion object {
+        /** true selama video call masih jalan, termasuk saat jadi jendela kecil. */
+        @Volatile
+        var running = false
+        private const val MAX_BITRATE = 300_000 // per teman, supaya HP dan kuota tidak jebol
+    }
+
+    private class Peer(val pc: PeerConnection, val view: SurfaceViewRenderer) {
+        var track: VideoTrack? = null
+        var remoteReady = false
+        val pendingIce = mutableListOf<IceCandidate>()
+    }
 
     private val main = Handler(Looper.getMainLooper())
     private val client = OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).build()
@@ -41,23 +59,21 @@ class VideoActivity : Activity() {
     private var videoTrack: VideoTrack? = null
     private var audioSource: AudioSource? = null
     private var audioTrack: AudioTrack? = null
-    private var remoteTrack: VideoTrack? = null
-    private var peer: PeerConnection? = null
-    private var peerId: String? = null
+    private val peers = LinkedHashMap<String, Peer>()
     private var ws: WebSocket? = null
 
-    private lateinit var remoteView: SurfaceViewRenderer
+    private lateinit var grid: LinearLayout
+    private lateinit var controls: LinearLayout
     private lateinit var localView: SurfaceViewRenderer
     private lateinit var statusText: TextView
 
-    private var remoteReady = false
-    private val pendingIce = mutableListOf<IceCandidate>()
     private var muted = false
     private var cameraOn = true
     private var ended = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        running = true
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val needed = arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
         if (needed.all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }) startCall()
@@ -78,7 +94,41 @@ class VideoActivity : Activity() {
 
     override fun onDestroy() {
         hangUp()
+        running = false
         super.onDestroy()
+    }
+
+    // ---------------------------------------------------------------- jendela melayang
+
+    private fun enterPip(): Boolean {
+        if (Build.VERSION.SDK_INT < 26 || factory == null || ended) return false
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return false
+        return try {
+            enterPictureInPictureMode(
+                PictureInPictureParams.Builder().setAspectRatio(Rational(3, 4)).build()
+            )
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        enterPip()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (!enterPip()) finish()
+    }
+
+    override fun onPictureInPictureModeChanged(inPip: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(inPip, newConfig)
+        val visibility = if (inPip) View.GONE else View.VISIBLE
+        controls.visibility = visibility
+        statusText.visibility = visibility
+        // Di jendela kecil tampilkan teman saja; kalau belum ada teman, tetap kamera sendiri.
+        localView.visibility = if (inPip && peers.isNotEmpty()) View.GONE else View.VISIBLE
     }
 
     private fun startCall() {
@@ -116,7 +166,7 @@ class VideoActivity : Activity() {
             videoSource = source
             helper = SurfaceTextureHelper.create("camera", base.eglBaseContext)
             cam.initialize(helper, applicationContext, source.capturerObserver)
-            cam.startCapture(640, 480, 24)
+            cam.startCapture(480, 360, 20)
             videoTrack = f.createVideoTrack("cam0", source).also { it.addSink(localView) }
 
             val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -134,9 +184,8 @@ class VideoActivity : Activity() {
         fun dp(v: Int) = (v * d).toInt()
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
 
-        remoteView = SurfaceViewRenderer(this)
-        remoteView.init(base.eglBaseContext, null)
-        root.addView(remoteView, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+        grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(grid, FrameLayout.LayoutParams(-1, -1))
 
         localView = SurfaceViewRenderer(this)
         localView.init(base.eglBaseContext, null)
@@ -156,6 +205,7 @@ class VideoActivity : Activity() {
         })
 
         val bar = LinearLayout(this).apply { gravity = Gravity.CENTER }
+        controls = bar
         fun add(label: String, action: (Button) -> Unit) {
             val b = Button(this).apply {
                 text = label
@@ -217,28 +267,19 @@ class VideoActivity : Activity() {
     private fun handle(m: JSONObject) {
         when (m.getString("type")) {
             "joined" -> {
-                val peers = m.getJSONArray("peers")
-                if (peers.length() > 1) return close("Video call sudah penuh (maks 2 orang)")
-                if (peers.length() == 0) {
-                    statusText.text = "Menunggu teman…"
-                    return
+                // Yang baru masuk mengirim offer ke semua yang sudah ada di room.
+                val list = m.getJSONArray("peers")
+                for (i in 0 until list.length()) {
+                    val id = list.getJSONObject(i).getString("id")
+                    val p = createPeer(id) ?: continue
+                    sendOffer(id, p)
                 }
-                val id = peers.getJSONObject(0).getString("id")
-                val pc = createPeer(id) ?: return
-                pc.createOffer(object : SimpleSdpObserver() {
-                    override fun onCreateSuccess(sdp: SessionDescription?) {
-                        main.post {
-                            if (ended || pc !== peer || sdp == null) return@post
-                            pc.setLocalDescription(SimpleSdpObserver(), sdp)
-                            signal(id, JSONObject().put("type", "offer").put("sdp", sdp.description))
-                        }
-                    }
-                }, MediaConstraints())
+                updateStatus()
             }
 
-            "peer-left" -> if (m.getString("id") == peerId) {
-                dropPeer()
-                statusText.text = "Teman keluar. Menunggu…"
+            "peer-left" -> {
+                dropPeer(m.getString("id"))
+                updateStatus()
             }
 
             "signal" -> onSignal(m.getString("from"), m.getJSONObject("data"))
@@ -247,60 +288,89 @@ class VideoActivity : Activity() {
         }
     }
 
+    private fun updateStatus() {
+        statusText.text = if (peers.isEmpty()) "Menunggu teman…" else "${peers.size + 1} orang di video call"
+    }
+
+    private fun sendOffer(id: String, p: Peer) {
+        p.pc.createOffer(object : SimpleSdpObserver() {
+            override fun onCreateSuccess(sdp: SessionDescription?) {
+                main.post {
+                    if (ended || peers[id] !== p || sdp == null) return@post
+                    p.pc.setLocalDescription(SimpleSdpObserver(), sdp)
+                    signal(id, JSONObject().put("type", "offer").put("sdp", sdp.description))
+                }
+            }
+        }, MediaConstraints())
+    }
+
     private fun onSignal(from: String, data: JSONObject) {
         when (data.getString("type")) {
             "offer" -> {
-                if (peerId != null && peerId != from) return
-                val pc = peer ?: createPeer(from) ?: return
-                pc.setRemoteDescription(object : SimpleSdpObserver() {
+                val p = peers[from] ?: createPeer(from) ?: return
+                p.pc.setRemoteDescription(object : SimpleSdpObserver() {
                     override fun onSetSuccess() {
                         main.post {
-                            if (ended || pc !== peer) return@post
-                            flushIce()
-                            pc.createAnswer(object : SimpleSdpObserver() {
+                            if (ended || peers[from] !== p) return@post
+                            flushIce(p)
+                            p.pc.createAnswer(object : SimpleSdpObserver() {
                                 override fun onCreateSuccess(sdp: SessionDescription?) {
                                     main.post {
-                                        if (ended || pc !== peer || sdp == null) return@post
-                                        pc.setLocalDescription(SimpleSdpObserver(), sdp)
+                                        if (ended || peers[from] !== p || sdp == null) return@post
+                                        p.pc.setLocalDescription(SimpleSdpObserver(), sdp)
                                         signal(from, JSONObject().put("type", "answer").put("sdp", sdp.description))
                                     }
                                 }
                             }, MediaConstraints())
+                            updateStatus()
                         }
                     }
                 }, SessionDescription(SessionDescription.Type.OFFER, data.getString("sdp")))
             }
 
             "answer" -> {
-                if (from != peerId) return
-                val pc = peer ?: return
-                pc.setRemoteDescription(object : SimpleSdpObserver() {
+                val p = peers[from] ?: return
+                p.pc.setRemoteDescription(object : SimpleSdpObserver() {
                     override fun onSetSuccess() {
-                        main.post { if (!ended && pc === peer) flushIce() }
+                        main.post { if (!ended && peers[from] === p) flushIce(p) }
                     }
                 }, SessionDescription(SessionDescription.Type.ANSWER, data.getString("sdp")))
             }
 
             "ice" -> {
-                if (peerId != null && from != peerId) return
+                val p = peers[from] ?: return
                 val c = IceCandidate(
                     data.optString("sdpMid", ""),
                     data.getInt("sdpMLineIndex"),
                     data.getString("candidate")
                 )
-                if (remoteReady) peer?.addIceCandidate(c) else pendingIce.add(c)
+                if (p.remoteReady) p.pc.addIceCandidate(c) else p.pendingIce.add(c)
             }
         }
     }
 
-    private fun flushIce() {
-        remoteReady = true
-        pendingIce.forEach { peer?.addIceCandidate(it) }
-        pendingIce.clear()
+    private fun flushIce(p: Peer) {
+        p.remoteReady = true
+        p.pendingIce.forEach { p.pc.addIceCandidate(it) }
+        p.pendingIce.clear()
     }
 
-    private fun createPeer(id: String): PeerConnection? {
+    /** 1 teman: layar penuh. 2 teman: atas-bawah. 3-4 teman: kotak 2x2. */
+    private fun layoutGrid() {
+        for (i in 0 until grid.childCount) (grid.getChildAt(i) as LinearLayout).removeAllViews()
+        grid.removeAllViews()
+        val views = peers.values.map { it.view }
+        val columns = if (views.size <= 2) 1 else 2
+        for (line in views.chunked(columns)) {
+            val row = LinearLayout(this)
+            line.forEach { row.addView(it, LinearLayout.LayoutParams(0, -1, 1f)) }
+            grid.addView(row, LinearLayout.LayoutParams(-1, 0, 1f))
+        }
+    }
+
+    private fun createPeer(id: String): Peer? {
         val f = factory ?: return null
+        val base = egl ?: return null
         val servers = mutableListOf(PeerConnection.IceServer.builder(Config.STUN_URLS).createIceServer())
         if (Config.TURN_URL.isNotBlank()) {
             servers.add(
@@ -329,11 +399,11 @@ class VideoActivity : Activity() {
 
             override fun onAddTrack(receiver: RtpReceiver?, streams: Array<out MediaStream>?) {
                 main.post {
-                    if (ended || peerId != id) return@post
+                    val p = peers[id] ?: return@post
+                    if (ended) return@post
                     val track = receiver?.track() as? VideoTrack ?: return@post
-                    remoteTrack = track
-                    track.addSink(remoteView)
-                    statusText.text = "Tersambung"
+                    p.track = track
+                    track.addSink(p.view)
                 }
             }
 
@@ -347,26 +417,31 @@ class VideoActivity : Activity() {
             override fun onDataChannel(channel: DataChannel?) {}
             override fun onRenegotiationNeeded() {}
         }) ?: return null
-        peerId = id
-        peer = pc
+        val view = SurfaceViewRenderer(this)
+        view.init(base.eglBaseContext, null)
+        val p = Peer(pc, view)
+        peers[id] = p
         audioTrack?.let { pc.addTrack(it, listOf("video")) }
-        videoTrack?.let { pc.addTrack(it, listOf("video")) }
-        return pc
+        videoTrack?.let { track ->
+            val sender = pc.addTrack(track, listOf("video"))
+            val params = sender.parameters
+            params.encodings.forEach { it.maxBitrateBps = MAX_BITRATE }
+            sender.setParameters(params)
+        }
+        layoutGrid()
+        return p
     }
 
     private fun signal(to: String, data: JSONObject) {
         ws?.send(JSONObject().put("type", "signal").put("to", to).put("data", data).toString())
     }
 
-    private fun dropPeer() {
-        remoteTrack?.removeSink(remoteView)
-        remoteTrack = null
-        peer?.dispose()
-        peer = null
-        peerId = null
-        remoteReady = false
-        pendingIce.clear()
-        remoteView.clearImage()
+    private fun dropPeer(id: String) {
+        val p = peers.remove(id) ?: return
+        p.track?.removeSink(p.view)
+        p.pc.dispose()
+        layoutGrid()
+        p.view.release()
     }
 
     private fun close(message: String) {
@@ -380,7 +455,7 @@ class VideoActivity : Activity() {
         val started = factory != null
         ws?.close(1000, "bye")
         try {
-            if (started) dropPeer()
+            if (started) peers.keys.toList().forEach { dropPeer(it) }
             capturer?.stopCapture()
             capturer?.dispose()
             videoTrack?.dispose()
@@ -392,7 +467,6 @@ class VideoActivity : Activity() {
             adm?.release()
             if (egl != null) {
                 localView.release()
-                remoteView.release()
                 egl?.release()
             }
         } catch (_: Throwable) {

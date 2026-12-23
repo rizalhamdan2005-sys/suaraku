@@ -250,6 +250,7 @@ class MainActivity : Activity() {
     private fun openVideo() {
         val code = roomInput.text.toString().trim()
         when {
+            VideoActivity.running -> toast("Video call masih jalan di jendela kecil")
             VoiceService.session?.active == true -> toast("Keluar dari room suara dulu")
             code.isEmpty() -> toast("Isi kode room dulu")
             else -> startActivity(
@@ -387,6 +388,10 @@ class MainActivity : Activity() {
     private fun onJoinClicked() {
         if (VoiceService.session?.active == true) {
             startService(Intent(this, VoiceService::class.java).setAction(VoiceService.ACTION_STOP))
+            return
+        }
+        if (VideoActivity.running) {
+            toast("Tutup video call dulu")
             return
         }
         val room = roomInput.text.toString().trim()

@@ -95,6 +95,10 @@ class VoiceSession(
             main.postDelayed(this, 400)
         }
     }
+    private var serverAddress = ""
+    private var joinedOnce = false
+    private var retries = 0
+    private val reconnect = Runnable { if (active) connect() }
     private var myName = ""
     private var roomCode = ""
 
@@ -188,17 +192,22 @@ class VoiceSession(
         showBubble()
         main.postDelayed(levelCheck, 400)
 
-        val request = Request.Builder().url(url).build()
+        serverAddress = url
+        connect()
+    }
+
+    private fun connect() {
+        val request = Request.Builder().url(serverAddress).build()
         ws = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 webSocket.send(
-                    JSONObject().put("type", "join").put("room", room).put("name", name).toString()
+                    JSONObject().put("type", "join").put("room", roomCode).put("name", myName).toString()
                 )
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 main.post {
-                    if (!active) return@post
+                    if (!active || webSocket !== ws) return@post
                     try {
                         handle(JSONObject(text))
                     } catch (_: Exception) {
@@ -206,12 +215,16 @@ class VoiceSession(
                 }
             }
 
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(1000, null)
+            }
+
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                main.post { if (active) fail("Terputus dari server") }
+                main.post { if (active && webSocket === ws) lost("Terputus dari server") }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                main.post { if (active) fail("Gagal terhubung ke server: ${t.message}") }
+                main.post { if (active && webSocket === ws) lost("Gagal terhubung ke server: ${t.message}") }
             }
         })
     }
@@ -231,6 +244,38 @@ class VoiceSession(
         onChange()
     }
 
+    /** Koneksi putus. Kalau sebelumnya sudah masuk room, coba lagi sampai 10 kali. */
+    private fun lost(message: String) {
+        if (!joinedOnce || retries >= 10) {
+            fail(message)
+            return
+        }
+        retries++
+        ws?.cancel()
+        ws = null
+        dropAllPeers()
+        status = "Menyambung ulang… ($retries/10)"
+        onChange()
+        main.removeCallbacks(reconnect)
+        main.postDelayed(reconnect, 3000L)
+    }
+
+    private fun dropAllPeers() {
+        for (pc in connections.values) {
+            try {
+                pc.close()
+                pc.dispose()
+            } catch (_: Throwable) {
+            }
+        }
+        connections.clear()
+        names.clear()
+        linked.clear()
+        talking.clear()
+        remoteReady.clear()
+        pendingIce.clear()
+    }
+
     private fun fail(message: String) {
         active = false
         teardown()
@@ -245,20 +290,10 @@ class VoiceSession(
         talking.clear()
         main.removeCallbacks(clearTyping)
         typing = null
+        main.removeCallbacks(reconnect)
         ws?.close(1000, "bye")
         ws = null
-        for (pc in connections.values) {
-            try {
-                pc.close()
-                pc.dispose()
-            } catch (_: Throwable) {
-            }
-        }
-        connections.clear()
-        names.clear()
-        linked.clear()
-        remoteReady.clear()
-        pendingIce.clear()
+        dropAllPeers()
         try {
             audioTrack?.dispose()
             audioSource?.dispose()
@@ -355,6 +390,8 @@ class VoiceSession(
                     val pc = createPeer(id) ?: continue
                     sendOffer(id, pc)
                 }
+                joinedOnce = true
+                retries = 0
                 status = "Terhubung ke room \"$roomCode\""
                 Sound.join()
                 onChange()
@@ -384,7 +421,11 @@ class VoiceSession(
 
             "signal" -> handleSignal(m.getString("from"), m.getJSONObject("data"))
 
-            "error" -> fail(m.optString("message", "Terjadi kesalahan di server"))
+            // Saat menyambung ulang, room bisa terlihat penuh sebentar karena sesi lama belum dibuang server.
+            "error" -> {
+                val message = m.optString("message", "Terjadi kesalahan di server")
+                if (joinedOnce) lost(message) else fail(message)
+            }
         }
     }
 

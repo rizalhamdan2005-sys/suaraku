@@ -41,7 +41,7 @@ class VideoActivity : Activity() {
         private const val MAX_BITRATE = 300_000 // per teman, supaya HP dan kuota tidak jebol
     }
 
-    private class Peer(val pc: PeerConnection, val view: SurfaceViewRenderer) {
+    private class Peer(val pc: PeerConnection, val view: SurfaceViewRenderer, val tile: FrameLayout) {
         var track: VideoTrack? = null
         var remoteReady = false
         val pendingIce = mutableListOf<IceCandidate>()
@@ -60,6 +60,7 @@ class VideoActivity : Activity() {
     private var audioSource: AudioSource? = null
     private var audioTrack: AudioTrack? = null
     private val peers = LinkedHashMap<String, Peer>()
+    private val names = HashMap<String, String>()
     private var ws: WebSocket? = null
 
     private lateinit var grid: LinearLayout
@@ -302,13 +303,17 @@ class VideoActivity : Activity() {
                 val list = m.getJSONArray("peers")
                 for (i in 0 until list.length()) {
                     val id = list.getJSONObject(i).getString("id")
+                    names[id] = list.getJSONObject(i).optString("name", "Teman")
                     val p = createPeer(id) ?: continue
                     sendOffer(id, p)
                 }
                 updateStatus()
             }
 
-            "peer-joined" -> Sound.join()
+            "peer-joined" -> {
+                names[m.getString("id")] = m.optString("name", "Teman")
+                Sound.join()
+            }
 
             "peer-left" -> {
                 Sound.leave()
@@ -393,7 +398,7 @@ class VideoActivity : Activity() {
     private fun layoutGrid() {
         for (i in 0 until grid.childCount) (grid.getChildAt(i) as LinearLayout).removeAllViews()
         grid.removeAllViews()
-        val views = peers.values.map { it.view }
+        val views = peers.values.map { it.tile }
         val columns = if (views.size <= 2) 1 else 2
         for (line in views.chunked(columns)) {
             val row = LinearLayout(this)
@@ -453,7 +458,20 @@ class VideoActivity : Activity() {
         }) ?: return null
         val view = SurfaceViewRenderer(this)
         view.init(base.eglBaseContext, null)
-        val p = Peer(pc, view)
+        val tile = FrameLayout(this)
+        tile.addView(view, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+        val label = TextView(this).apply {
+            text = names[id] ?: "Teman"
+            setTextColor(Color.WHITE)
+            textSize = 13f
+            setBackgroundColor(Color.parseColor("#99000000"))
+            setPadding(16, 6, 16, 6)
+        }
+        // Di tengah atas tiap kotak, supaya tidak tertutup tombol.
+        tile.addView(label, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+            topMargin = (12 * resources.displayMetrics.density).toInt()
+        })
+        val p = Peer(pc, view, tile)
         peers[id] = p
         audioTrack?.let { pc.addTrack(it, listOf("video")) }
         videoTrack?.let { track ->

@@ -11,8 +11,21 @@ android {
         applicationId = "com.suaraku.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        // Naik otomatis tiap build di GitHub Actions, dipakai untuk cek update
+        val build = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+        versionCode = build
+        versionName = "1.$build"
+    }
+
+    // Kunci tanda tangan tetap, supaya APK baru bisa menimpa yang lama.
+    // Jangan jadikan repo ini public selama kunci ada di sini.
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("suaraku.keystore")
+            storePassword = "suaraku123"
+            keyAlias = "suaraku"
+            keyPassword = "suaraku123"
+        }
     }
 
     buildTypes {

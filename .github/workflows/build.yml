@@ -27,3 +27,14 @@ jobs:
         with:
           name: SuaraKu-APK
           path: app/build/outputs/apk/debug/*.apk
+
+      - name: Kirim APK ke suaraku-apk
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.APK_TOKEN }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk SuaraKu.apk
+          gh release create "v${GITHUB_RUN_NUMBER}" SuaraKu.apk \
+            --repo rizalhamdan2005-sys/suaraku-apk \
+            --title "Versi 1.${GITHUB_RUN_NUMBER}" \
+            --notes "Update otomatis" --latest

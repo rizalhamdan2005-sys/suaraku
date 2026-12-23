@@ -65,6 +65,7 @@ class MainActivity : Activity() {
         VoiceService.listener = { runOnUiThread { render() } }
         VoiceService.chatVisible = currentTab == 1
         render()
+        Updater.check(this)
     }
 
     override fun onStop() {

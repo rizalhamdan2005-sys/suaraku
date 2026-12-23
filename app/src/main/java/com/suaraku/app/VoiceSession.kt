@@ -1,6 +1,12 @@
 package com.suaraku.app
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import okhttp3.OkHttpClient
@@ -199,6 +205,7 @@ class VoiceSession(
             "peer-joined" -> {
                 // Peserta baru yang akan mengirim offer ke kita, jadi cukup catat namanya.
                 names[m.getString("id")] = m.getString("name")
+                notifyJoin(m.getString("name"))
                 onChange()
             }
 
@@ -219,6 +226,34 @@ class VoiceSession(
 
             "error" -> fail(m.optString("message", "Terjadi kesalahan di server"))
         }
+    }
+
+    private fun notifyJoin(name: String) {
+        val manager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val builder = if (Build.VERSION.SDK_INT >= 26) {
+            manager.createNotificationChannel(
+                NotificationChannel("join", "Teman masuk room", NotificationManager.IMPORTANCE_HIGH)
+            )
+            Notification.Builder(appContext, "join")
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(appContext)
+                .setDefaults(Notification.DEFAULT_ALL)
+                .setPriority(Notification.PRIORITY_HIGH)
+        }
+        val open = PendingIntent.getActivity(
+            appContext, 0,
+            Intent(appContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val notification = builder
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setContentTitle("$name masuk room")
+            .setContentText("Room $roomCode")
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .build()
+        manager.notify(name.hashCode(), notification)
     }
 
     private fun handleSignal(from: String, data: JSONObject) {

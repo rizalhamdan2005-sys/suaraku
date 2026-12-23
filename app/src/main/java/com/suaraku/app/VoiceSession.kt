@@ -35,6 +35,22 @@ import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.audio.JavaAudioDeviceModule
 import java.util.concurrent.TimeUnit
+import java.io.File
+import android.util.Base64
+
+private const val CHUNK = 24000
+private const val MAX_PARTS = 80
+private const val MAX_FILE = 1_400_000L
+
+class ChatMessage(
+    val name: String,
+    val mine: Boolean,
+    val kind: String,          // "text", "photo", atau "voice"
+    val text: String,
+    val file: File? = null,
+    val seconds: Int = 0,
+    val time: Long = System.currentTimeMillis()
+)
 
 /** Pengamat SDP kosong, supaya kita cukup menimpa fungsi yang dibutuhkan. */
 open class SimpleSdpObserver : SdpObserver {
@@ -108,7 +124,64 @@ class VoiceSession(
     private val remoteReady = HashSet<String>()                  // remote description sudah terpasang
     private val pendingIce = HashMap<String, MutableList<IceCandidate>>()
 
-    val chat = mutableListOf<String>()
+    val chat = mutableListOf<ChatMessage>()
+
+    /** Jumlah orang di room termasuk kamu. */
+    val people get() = if (active) names.size + 1 else 0
+    val room get() = roomCode
+
+    private val incoming = HashMap<String, Array<String?>>()   // potongan foto/VN yang belum lengkap
+
+    /** Kirim foto atau pesan suara, dipotong kecil-kecil. false kalau belum ada teman. */
+    fun sendFile(kind: String, file: File, seconds: Int): Boolean {
+        if (!active || names.isEmpty() || file.length() > MAX_FILE) return false
+        val parts = Base64.encodeToString(file.readBytes(), Base64.NO_WRAP).chunked(CHUNK)
+        val id = System.currentTimeMillis().toString()
+        for (to in names.keys) {
+            parts.forEachIndexed { i, part ->
+                sendSignal(
+                    to,
+                    JSONObject().put("type", "file").put("id", id).put("kind", kind)
+                        .put("i", i).put("n", parts.size).put("sec", seconds).put("data", part)
+                )
+            }
+        }
+        chat.add(ChatMessage("Kamu", true, kind, "", file, seconds))
+        onChange()
+        return true
+    }
+
+    private fun receiveFile(from: String, data: JSONObject) {
+        val kind = data.optString("kind")
+        val n = data.optInt("n")
+        val i = data.optInt("i", -1)
+        val part = data.optString("data")
+        if (kind != "photo" && kind != "voice") return
+        if (n < 1 || n > MAX_PARTS || i < 0 || i >= n || part.length > CHUNK) return
+        val key = from + "/" + data.optString("id")
+        val parts = incoming.getOrPut(key) { arrayOfNulls<String>(n) }
+        if (parts.size != n) return
+        parts[i] = part
+        if (parts.any { it == null }) return
+        incoming.remove(key)
+        try {
+            val folder = File(appContext.cacheDir, "chat").apply { mkdirs() }
+            // nama file dibuat sendiri, tidak memakai apa pun dari pengirim
+            val file = File.createTempFile("masuk", if (kind == "photo") ".jpg" else ".m4a", folder)
+            file.writeBytes(Base64.decode(parts.joinToString(""), Base64.NO_WRAP))
+            val name = names[from] ?: "Teman"
+            chat.add(ChatMessage(name, false, kind, "", file, data.optInt("sec").coerceIn(0, 60)))
+            if (!VoiceService.chatVisible) {
+                notifyMessage(
+                    "Pesan dari $name",
+                    if (kind == "photo") "📷 Foto" else "🎤 Pesan suara",
+                    from.hashCode()
+                )
+            }
+            onChange()
+        } catch (_: Exception) {
+        }
+    }
 
     /** XP mabar cukup diberikan sekali per sesi. */
     var xpGiven = false
@@ -135,7 +208,7 @@ class VoiceSession(
         for (id in names.keys) {
             sendSignal(id, JSONObject().put("type", "chat").put("text", message))
         }
-        chat.add("Kamu: $message")
+        chat.add(ChatMessage("Kamu", true, "text", message))
         onChange()
         return true
     }
@@ -144,7 +217,7 @@ class VoiceSession(
         val name = names[from] ?: "Teman"
         main.removeCallbacks(clearTyping)
         typing = null
-        chat.add("$name: $message")
+        chat.add(ChatMessage(name, false, "text", message))
         if (!VoiceService.chatVisible) notifyMessage("Pesan dari $name", message, from.hashCode())
         onChange()
     }
@@ -274,6 +347,7 @@ class VoiceSession(
         talking.clear()
         remoteReady.clear()
         pendingIce.clear()
+        incoming.clear()
     }
 
     private fun fail(message: String) {
@@ -474,6 +548,8 @@ class VoiceSession(
                 main.postDelayed(clearTyping, 3000)
                 onChange()
             }
+
+            "file" -> receiveFile(from, data)
 
             "chat" -> receiveChat(from, data.optString("text").take(500))
 

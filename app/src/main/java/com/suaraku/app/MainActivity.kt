@@ -14,8 +14,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.text.Editable
-import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
@@ -40,12 +38,8 @@ class MainActivity : Activity() {
 
     private lateinit var roomCard: LinearLayout
     private lateinit var gameCard: LinearLayout
-    private lateinit var chatList: LinearLayout
-    private lateinit var typingText: TextView
     private lateinit var levelText: TextView
     private lateinit var xpBar: ProgressBar
-    private var renderedChat = -1
-    private var replyTo: String? = null
     private var pages = listOf<View>()
     private var navButtons = listOf<Button>()
     private var currentTab = 0
@@ -63,7 +57,7 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         VoiceService.listener = { runOnUiThread { render() } }
-        VoiceService.chatVisible = currentTab == 1
+        VoiceService.chatVisible = false
         render()
         Updater.check(this)
     }
@@ -185,62 +179,6 @@ class MainActivity : Activity() {
         joinButton.setOnClickListener { onJoinClicked() }
         root.addView(joinButton, params(18))
 
-        val chatCard = card()
-        chatCard.addView(text("💬 Chat room", 18f, "#FFFFFF"))
-        chatList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        renderedChat = -1
-        replyTo = null
-        chatCard.addView(chatList, params(12, -2))
-        typingText = text("", 12f, "#00E5FF")
-        chatCard.addView(typingText, params(6, -2))
-
-        val replyText = text("", 12f, "#BFB3D9")
-        replyText.visibility = View.GONE
-        replyText.setOnClickListener {
-            replyTo = null
-            replyText.visibility = View.GONE
-        }
-        chatCard.addView(replyText, params(8, -2))
-        chatList.tag = replyText
-
-        val message = field("Tulis pesan", "")
-        message.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) {}
-            override fun onTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) {
-                if (!t.isNullOrEmpty()) VoiceService.session?.sendTyping()
-            }
-            override fun afterTextChanged(t: Editable?) {}
-        })
-
-        fun send(value: String): Boolean {
-            val quote = replyTo
-            val full = if (quote != null) "↪ $quote\n$value" else value
-            if (VoiceService.session?.sendChat(full) != true) {
-                toast("Masuk room dulu dan tunggu teman masuk")
-                return false
-            }
-            replyTo = null
-            replyText.visibility = View.GONE
-            addXp(1)
-            return true
-        }
-
-        val quick = LinearLayout(this)
-        for (emoji in listOf("😂", "🔥", "👍", "❤️", "GG")) {
-            val b = purpleButton(emoji)
-            b.setPadding(0, 0, 0, 0)
-            b.setOnClickListener { send(emoji) }
-            quick.addView(b, LinearLayout.LayoutParams(0, dp(44), 1f).apply { setMargins(dp(2), 0, dp(2), 0) })
-        }
-        chatCard.addView(quick, params(10, -2))
-        chatCard.addView(message, params(10))
-        val sendButton = goldButton("Kirim")
-        sendButton.setOnClickListener {
-            val value = message.text.toString().trim()
-            if (value.isNotEmpty() && send(value)) message.setText("")
-        }
-        chatCard.addView(sendButton, params(10))
-        root.addView(chatCard, params(0, -2))
 
         logoutButton = purpleButton("Ganti username")
         logoutButton.setOnClickListener {
@@ -250,12 +188,13 @@ class MainActivity : Activity() {
         root.addView(logoutButton, params(20))
 
         val home = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val homeIndex = root.indexOfChild(profile)
         for (view in listOf<View>(profile, room, members, joinButton)) {
             val lp = view.layoutParams
             root.removeView(view)
             home.addView(view, lp)
         }
-        root.addView(home, root.indexOfChild(chatCard), params(0, -2))
+        root.addView(home, homeIndex, params(0, -2))
         val account = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         for (view in listOf<View>(logoutButton)) {
             val lp = view.layoutParams
@@ -264,7 +203,7 @@ class MainActivity : Activity() {
         }
         account.addView(text("👑 $username", 22f, "#FFE9A3"), 0)
         root.addView(account, params(0, -2))
-        pages = listOf(home, chatCard, favorite, account)
+        pages = listOf(home, View(this), favorite, account)
         showWithNav(root)
     }
 
@@ -278,7 +217,11 @@ class MainActivity : Activity() {
             val item = purpleButton(label)
             item.textSize = 12f
             item.setPadding(0, 0, 0, 0)
-            item.setOnClickListener { if (index == 4) openVideo() else openTab(index) }
+            item.setOnClickListener { when (index) {
+                1 -> startActivity(Intent(this, ChatActivity::class.java))
+                4 -> openVideo()
+                else -> openTab(index)
+            }  }
             nav.addView(item, LinearLayout.LayoutParams(0, dp(56), 1f).apply { setMargins(dp(2), 0, dp(2), 0) })
             item
         }
@@ -300,7 +243,7 @@ class MainActivity : Activity() {
 
     private fun openTab(index: Int) {
         currentTab = index
-        VoiceService.chatVisible = index == 1
+        VoiceService.chatVisible = false
         pages.forEachIndexed { i, page -> page.visibility = if (i == index) View.VISIBLE else View.GONE }
         navButtons.forEachIndexed { i, b -> b.alpha = if (i == index) 1f else 0.55f }
     }
@@ -438,44 +381,13 @@ class MainActivity : Activity() {
         joinButton.text = if (active) "⏹ Keluar dari room" else "▶ MULAI MABAR"
         gameCard.visibility = if (active) View.VISIBLE else View.GONE
         roomCard.visibility = if (active) View.GONE else View.VISIBLE
-        renderChat(s?.chat ?: emptyList<String>())
-        typingText.text = s?.typing?.let { "$it sedang mengetik…" } ?: ""
+        updateLevel()
         muteButton.text = if (s?.muted == true) "🔇 Nyalakan mic" else "🎤 Mute mic"
         statusText.text = s?.status ?: VoiceService.lastStatus ?: "Belum terhubung"
         peopleText.text = if (active) s!!.participants().joinToString("\n") else "Belum ada siapa-siapa"
         roomInput.isEnabled = !active
         randomButton.visibility = if (active) View.GONE else View.VISIBLE
         logoutButton.visibility = if (active) View.GONE else View.VISIBLE
-    }
-
-    /** Pesan sendiri di kanan, pesan teman di kiri. Ketuk pesan untuk membalas. */
-    private fun renderChat(chat: List<String>) {
-        if (chat.size == renderedChat) return
-        renderedChat = chat.size
-        chatList.removeAllViews()
-        if (chat.isEmpty()) {
-            chatList.addView(text("Belum ada pesan", 14f, "#BFB3D9"))
-            return
-        }
-        val replyText = chatList.tag as TextView
-        for (line in chat.takeLast(50)) {
-            val mine = line.startsWith("Kamu: ")
-            val bubble = text(if (mine) line.removePrefix("Kamu: ") else line, 15f, "#FFFFFF")
-            bubble.gravity = Gravity.START
-            bubble.setPadding(dp(12), dp(8), dp(12), dp(8))
-            bubble.background =
-                if (mine) gradient("#0E7C9B", "#5B2A9D", 16) else gradient("#33FFFFFF", "#22FFFFFF", 16)
-            bubble.setOnClickListener {
-                val quote = line.substringAfterLast("\n").take(40)
-                replyTo = quote
-                replyText.text = "↪ Membalas: $quote  (ketuk untuk batal)"
-                replyText.visibility = View.VISIBLE
-            }
-            chatList.addView(bubble, LinearLayout.LayoutParams(-2, -2).apply {
-                topMargin = dp(8)
-                gravity = if (mine) Gravity.END else Gravity.START
-            })
-        }
     }
 
     // ---------------------------------------------------------------- level

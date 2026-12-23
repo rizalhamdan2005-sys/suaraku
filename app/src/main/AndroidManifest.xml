@@ -41,6 +41,11 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden" />
 
         <activity
+            android:name=".CreditActivity"
+            android:exported="false"
+            android:screenOrientation="portrait" />
+
+        <activity
             android:name=".UpdateActivity"
             android:exported="false"
             android:screenOrientation="portrait" />

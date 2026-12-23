@@ -25,6 +25,7 @@ class VoiceService : Service() {
         const val ACTION_START = "com.suaraku.app.START"
         const val ACTION_STOP = "com.suaraku.app.STOP"
         const val ACTION_MUTE = "com.suaraku.app.MUTE"
+        const val ACTION_BUBBLE = "com.suaraku.app.BUBBLE"
         const val EXTRA_SERVER = "server"
         const val EXTRA_ROOM = "room"
         const val EXTRA_NAME = "name"
@@ -62,6 +63,8 @@ class VoiceService : Service() {
             ACTION_MUTE -> {
                 session?.toggleMute()
             }
+
+            ACTION_BUBBLE -> session?.toggleBubble()
 
             ACTION_STOP -> shutdown()
 
@@ -208,6 +211,11 @@ class VoiceService : Service() {
         )
         val muteLabel = if (session?.muted == true) "Nyalakan mic" else "Mute"
 
+        val bubbleIntent = PendingIntent.getService(
+            this, 3, Intent(this, VoiceService::class.java).setAction(ACTION_BUBBLE), flags
+        )
+        val bubbleLabel = if (session?.bubbleVisible == true) "Sembunyikan tombol" else "Tampilkan tombol"
+
         return builder
             .setContentTitle(title)
             .setContentText(text)
@@ -215,6 +223,7 @@ class VoiceService : Service() {
             .setContentIntent(open)
             .setOngoing(true)
             .addAction(android.R.drawable.ic_lock_silent_mode, muteLabel, muteIntent)
+            .addAction(android.R.drawable.ic_menu_view, bubbleLabel, bubbleIntent)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Keluar", stopIntent)
             .build()
     }

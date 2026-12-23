@@ -226,7 +226,7 @@ class ChatActivity : Activity() {
             setPadding(dp(12), dp(8), dp(12), dp(6))
             background = shape(if (m.mine) "#6D3FC0" else "#2A1F47", 16)
         }
-        if (!m.mine) bubble.addView(label(m.name, 11f, "#00E5FF"))
+        if (!m.mine) bubble.addView(label(m.name, 11f, "#00E5FF"), LinearLayout.LayoutParams(-2, -2))
         val file = m.file
         val widest = (resources.displayMetrics.widthPixels * 0.68f).toInt()
         when {
@@ -244,7 +244,7 @@ class ChatActivity : Activity() {
                 bubble.addView(label("▶  Pesan suara  ${m.seconds} dtk", 15f, "#FFFFFF").apply {
                     setPadding(0, dp(6), dp(12), dp(6))
                     setOnClickListener { play(file) }
-                })
+                }, LinearLayout.LayoutParams(-2, -2))
             }
             else -> bubble.addView(label(m.text, 15f, "#FFFFFF").apply {
                 maxWidth = widest
@@ -254,7 +254,7 @@ class ChatActivity : Activity() {
                     reply.text = "↪ Membalas: $quote  (ketuk untuk batal)"
                     reply.visibility = View.VISIBLE
                 }
-            })
+            }, LinearLayout.LayoutParams(-2, -2))
         }
         val clock = SimpleDateFormat("HH.mm", Locale.getDefault()).format(Date(m.time))
         bubble.addView(label(if (m.mine) "$clock ✓" else clock, 10f, "#D9CFF0").apply { gravity = Gravity.END },
@@ -315,7 +315,8 @@ class ChatActivity : Activity() {
                 s.toggleMute()
                 mutedForRecord = true
             }
-            r.setAudioSource(MediaRecorder.AudioSource.MIC)
+            // sumber yang sama dengan room, supaya tidak rebutan mic + ada peredam bawaan HP
+            r.setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
             r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
             r.setAudioSamplingRate(16000)
@@ -326,7 +327,7 @@ class ChatActivity : Activity() {
             recordStart = System.currentTimeMillis()
         } catch (e: Exception) {
             stopRecording(false)
-            toast("Tidak bisa merekam")
+            toast("Tidak bisa merekam: ${e.message}")
         }
     }
 
@@ -346,7 +347,12 @@ class ChatActivity : Activity() {
         }
         val file = recordFile ?: return
         val seconds = max(1, ((System.currentTimeMillis() - recordStart) / 1000).toInt())
-        if (ok) ready()?.sendFile("voice", file, seconds) else file.delete()
+        if (!ok) {
+            file.delete()
+            if (keep) toast("Rekaman terlalu pendek atau gagal")
+        } else if (ready()?.sendFile("voice", file, seconds) != true) {
+            toast("Pesan suara gagal dikirim")
+        }
     }
 
     private fun play(file: File) {

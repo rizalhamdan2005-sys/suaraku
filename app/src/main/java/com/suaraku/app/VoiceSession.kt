@@ -70,6 +70,31 @@ class VoiceSession(
     private var audioTrack: AudioTrack? = null
 
     private var bubble: TextView? = null
+    private val talking = HashSet<String>()   // id yang sedang bicara ("me" = kamu)
+    private val levelCheck = object : Runnable {
+        override fun run() {
+            if (!active) return
+            for ((id, pc) in connections) {
+                pc.getStats { report ->
+                    var theirs = 0.0
+                    var mine = 0.0
+                    for (stat in report.statsMap.values) {
+                        if (stat.members["kind"] != "audio") continue
+                        val level = (stat.members["audioLevel"] as? Number)?.toDouble() ?: continue
+                        if (stat.type == "inbound-rtp") theirs = level
+                        if (stat.type == "media-source") mine = level
+                    }
+                    main.post {
+                        if (!active || id !in connections) return@post
+                        val changedThem = setTalking(id, theirs > 0.02)
+                        val changedMe = setTalking("me", !muted && mine > 0.02)
+                        if (changedThem || changedMe) onChange()
+                    }
+                }
+            }
+            main.postDelayed(this, 400)
+        }
+    }
     private var myName = ""
     private var roomCode = ""
 
@@ -80,8 +105,12 @@ class VoiceSession(
     private val pendingIce = HashMap<String, MutableList<IceCandidate>>()
 
     fun participants(): List<String> {
-        val list = mutableListOf("Kamu ($myName)" + if (muted) "  (mute)" else "")
-        for ((id, n) in names) list.add((if (id in linked) "● " else "○ ") + n)
+        val me = if ("me" in talking && !muted) "🗣️ " else ""
+        val list = mutableListOf(me + "Kamu ($myName)" + if (muted) "  (mute)" else "")
+        for ((id, n) in names) {
+            val mark = if (id in talking) "🗣️ " else if (id in linked) "● " else "○ "
+            list.add(mark + n)
+        }
         return list
     }
 
@@ -116,6 +145,7 @@ class VoiceSession(
             return
         }
         showBubble()
+        main.postDelayed(levelCheck, 400)
 
         val request = Request.Builder().url(url).build()
         ws = client.newWebSocket(request, object : WebSocketListener() {
@@ -170,6 +200,8 @@ class VoiceSession(
 
     private fun teardown() {
         hideBubble()
+        main.removeCallbacks(levelCheck)
+        talking.clear()
         ws?.close(1000, "bye")
         ws = null
         for (pc in connections.values) {
@@ -299,6 +331,7 @@ class VoiceSession(
                 }
                 names.remove(id)
                 linked.remove(id)
+                talking.remove(id)
                 remoteReady.remove(id)
                 pendingIce.remove(id)
                 onChange()
@@ -384,6 +417,9 @@ class VoiceSession(
             }
         }
     }
+
+    private fun setTalking(id: String, on: Boolean): Boolean =
+        if (on) talking.add(id) else talking.remove(id)
 
     private fun markRemoteReady(id: String) {
         remoteReady.add(id)

@@ -36,6 +36,8 @@ class UpdateActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var action: Button
     private lateinit var art: Art
+    // pasang otomatis cukup sekali; kalau dibatalkan, pakai tombol
+    private var autoInstalled = false
 
     private val tick = object : Runnable {
         override fun run() {
@@ -111,6 +113,12 @@ class UpdateActivity : Activity() {
 
     private fun render() {
         art.percent = Updater.percent
+        if (Updater.state == Updater.State.READY && !autoInstalled &&
+            (Build.VERSION.SDK_INT < 26 || packageManager.canRequestPackageInstalls())
+        ) {
+            autoInstalled = true
+            Updater.install(this)
+        }
         val s = Updater.state
         status.text = when (s) {
             Updater.State.DOWNLOADING -> "Lagi upgrade, tunggu bentar ya\n${Updater.percent}%"

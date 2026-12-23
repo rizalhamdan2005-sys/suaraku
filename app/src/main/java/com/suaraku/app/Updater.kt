@@ -138,6 +138,10 @@ object Updater {
             try {
                 val installer = app.packageManager.packageInstaller
                 val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+                // Android 12 ke atas: update aplikasi sendiri boleh tanpa konfirmasi
+                if (android.os.Build.VERSION.SDK_INT >= 31) {
+                    params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+                }
                 val id = installer.createSession(params)
                 val s = installer.openSession(id)
                 session = s

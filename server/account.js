@@ -1,0 +1,119 @@
+// Akun: username + sandi, data disimpan di Firestore. Sandi hanya disimpan sebagai hash.
+const crypto = require("crypto");
+
+const sha = (v) => crypto.createHash("sha256").update(v).digest("hex");
+const scrypt = (password, salt) => crypto.scryptSync(password, salt, 32).toString("hex");
+const keyOf = (name) => "u_" + encodeURIComponent(name.toLowerCase());
+const cleanName = (v) => String(v || "").trim().slice(0, 20);
+
+const list = (v, max, length) =>
+  Array.isArray(v) ? [...new Set(v.filter((s) => typeof s === "string" && s && s.length <= length))].slice(0, max) : [];
+const cleanData = (d) => ({
+  favorites: list(d && d.favorites, 50, 46),
+  games: list(d && d.games, 100, 150),
+  hiddenGames: list(d && d.hiddenGames, 100, 150),
+});
+
+class Fail extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+}
+
+module.exports = function accounts(db) {
+  const col = () => db.collection("accounts");
+  let names = new Map(); // key -> nama, cache daftar anggota
+  let loadedAt = 0;
+
+  async function members() {
+    if (Date.now() - loadedAt > 5 * 60000) {
+      const snap = await col().select("name").limit(200).get();
+      names = new Map(snap.docs.map((d) => [d.id, d.get("name")]));
+      loadedAt = Date.now();
+    }
+    return names;
+  }
+
+  const addToken = (account, token) => [...(account.tokens || []), sha(token)].slice(-3);
+
+  async function owned(tx, name, token) {
+    const ref = col().doc(keyOf(name));
+    const doc = await tx.get(ref);
+    if (!doc.exists || !(doc.data().tokens || []).includes(sha(String(token || "")))) {
+      throw new Fail(401, "Silakan masuk lagi");
+    }
+    return { ref, account: doc.data() };
+  }
+
+  const actions = {
+    async register({ name, password, data }) {
+      if (password.length < 6) throw new Fail(400, "Sandi minimal 6 karakter");
+      const salt = crypto.randomBytes(16).toString("hex");
+      const token = crypto.randomBytes(32).toString("hex");
+      const account = { name, salt, hash: scrypt(password, salt), tokens: [sha(token)], data: cleanData(data) };
+      await db.runTransaction(async (tx) => {
+        const ref = col().doc(keyOf(name));
+        if ((await tx.get(ref)).exists) throw new Fail(409, "Username sudah dipakai");
+        tx.set(ref, account);
+      });
+      names.set(keyOf(name), name);
+      return { name, token, data: account.data };
+    },
+
+    async login({ name, password }) {
+      const token = crypto.randomBytes(32).toString("hex");
+      const result = await db.runTransaction(async (tx) => {
+        const ref = col().doc(keyOf(name));
+        const doc = await tx.get(ref);
+        if (!doc.exists) return new Fail(404, "Akun belum ada, ketuk Daftar");
+        const a = doc.data();
+        if ((a.lockedUntil || 0) > Date.now()) return new Fail(429, "Terlalu sering salah, coba 5 menit lagi");
+        const same = crypto.timingSafeEqual(Buffer.from(a.hash, "hex"), Buffer.from(scrypt(password, a.salt), "hex"));
+        if (!same) {
+          const fails = (a.fails || 0) + 1;
+          tx.update(ref, fails >= 5 ? { fails: 0, lockedUntil: Date.now() + 5 * 60000 } : { fails });
+          return new Fail(403, "Sandi salah");
+        }
+        tx.update(ref, { fails: 0, lockedUntil: 0, tokens: addToken(a, token) });
+        return { name: a.name, token, data: cleanData(a.data) };
+      });
+      // dikembalikan (bukan dilempar) supaya hitungan salah sandi tetap tersimpan
+      if (result instanceof Fail) throw result;
+      return result;
+    },
+
+    async save({ name, token, data }) {
+      await db.runTransaction(async (tx) => {
+        const { ref } = await owned(tx, name, token);
+        tx.update(ref, { data: cleanData(data) });
+      });
+      return { ok: true };
+    },
+
+    async rename({ name, token, newName }) {
+      if (!newName) throw new Fail(400, "Username tidak boleh kosong");
+      await db.runTransaction(async (tx) => {
+        const { ref, account } = await owned(tx, name, token);
+        const next = col().doc(keyOf(newName));
+        if (keyOf(newName) !== keyOf(name)) {
+          if ((await tx.get(next)).exists) throw new Fail(409, "Username sudah dipakai");
+          tx.delete(ref);
+        }
+        tx.set(next, { ...account, name: newName });
+      });
+      names.delete(keyOf(name));
+      names.set(keyOf(newName), newName);
+      return { name: newName };
+    },
+  };
+
+  async function handle(msg) {
+    const action = Object.hasOwn(actions, msg.action) ? actions[msg.action] : null;
+    const name = cleanName(msg.name);
+    if (!action || !name) throw new Fail(400, "Data kurang");
+    return action({ ...msg, name, newName: cleanName(msg.newName), password: String(msg.password || "").slice(0, 100) });
+  }
+
+  return { handle, members, keyOf };
+};

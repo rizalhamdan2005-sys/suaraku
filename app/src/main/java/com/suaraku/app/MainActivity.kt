@@ -1,6 +1,8 @@
 package com.suaraku.app
 
 import android.text.InputFilter
+import android.text.InputType
+import org.json.JSONObject
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
@@ -53,7 +55,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.statusBarColor = Color.parseColor("#3B1670")
         window.navigationBarColor = Color.parseColor("#07060D")
-        if (username.isEmpty()) showLogin() else showHome()
+        if (Account.token(this).isEmpty()) showLogin() else showHome()
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -89,6 +91,7 @@ class MainActivity : Activity() {
     }
 
     override fun onStop() {
+        Account.sync(this)
         VoiceService.listener = null
         VoiceService.chatVisible = false
         super.onStop()
@@ -98,24 +101,58 @@ class MainActivity : Activity() {
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
+    /** Masuk atau daftar. Pengguna lama boleh menunda supaya tidak terkunci kalau server bermasalah. */
     private fun showLogin() {
+        val old = username
         val root = page()
         val card = card()
         card.addView(text("👋 Selamat datang", 20f, "#FFFFFF"))
-        val input = field("Username kamu", "")
+        val input = field("Username kamu", old)
         card.addView(input, params(16))
-        val button = goldButton("Masuk  ➜")
-        button.setOnClickListener {
+        val password = field("Sandi (minimal 6 karakter)", "").apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        card.addView(password, params(12))
+        val login = goldButton("Masuk  ➜")
+        val register = purpleButton("Daftar akun baru")
+
+        fun submit(action: String) {
             val name = input.text.toString().trim()
-            if (name.isEmpty()) {
-                toast("Isi username dulu")
-            } else {
-                prefs.edit().putString("name", name).apply()
+            val secret = password.text.toString()
+            if (name.isEmpty() || secret.length < 6) {
+                toast("Isi username dan sandi minimal 6 karakter")
+                return
+            }
+            login.isEnabled = false
+            register.isEnabled = false
+            val body = JSONObject().put("action", action).put("name", name).put("password", secret)
+            if (action == "register") body.put("data", Account.data(this))
+            Account.call(body) { code, reply ->
+                login.isEnabled = true
+                register.isEnabled = true
+                if (code == 200) {
+                    Account.signedIn(this, reply)
+                    showHome()
+                    render()
+                    Push.sync(this, favorites())
+                } else {
+                    toast(reply.optString("error").ifEmpty { "Server belum bisa dihubungi" })
+                }
+            }
+        }
+        login.setOnClickListener { submit("login") }
+        register.setOnClickListener { submit("register") }
+        card.addView(login, params(18))
+        card.addView(register, params(10))
+        card.addView(text("Catat sandimu, belum bisa direset.", 12f, "#BFB3D9"), params(10, -2))
+        if (old.isNotEmpty()) {
+            val later = purpleButton("Nanti dulu")
+            later.setOnClickListener {
                 showHome()
                 render()
             }
+            card.addView(later, params(10))
         }
-        card.addView(button, params(18))
         root.addView(card, params(0, -2))
         show(root)
     }
@@ -594,13 +631,27 @@ class MainActivity : Activity() {
                 if (name.isEmpty()) {
                     toast("Username tidak boleh kosong")
                 } else {
-                    prefs.edit().putString("name", name).apply()
-                    showHome()
-                    render()
+                    changeName(name)
                 }
             }
             .setNegativeButton("Batal", null)
             .show()
+    }
+
+    private fun changeName(name: String) {
+        fun apply() {
+            prefs.edit().putString("name", name).apply()
+            showHome()
+            render()
+        }
+        val token = Account.token(this)
+        if (token.isEmpty()) return apply()
+        val body = JSONObject().put("action", "rename").put("name", username)
+            .put("token", token).put("newName", name)
+        Account.call(body) { code, reply ->
+            if (code == 200) apply()
+            else toast(reply.optString("error").ifEmpty { "Server belum bisa dihubungi" })
+        }
     }
 
     private fun onJoinClicked() {

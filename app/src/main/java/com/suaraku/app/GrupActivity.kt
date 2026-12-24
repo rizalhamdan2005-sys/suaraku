@@ -195,7 +195,6 @@ class GrupActivity : Activity() {
     }
 
     private fun showMembers() {
-        val members = Presence.members.sortedByDescending { it.online }
         val dialog = android.app.Dialog(this)
         dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
         val box = LinearLayout(this).apply {
@@ -206,37 +205,48 @@ class GrupActivity : Activity() {
         box.addView(label("✦ Anggota Squad", 20f, "#E6C068").apply {
             setTypeface(Typeface.SERIF, Typeface.BOLD)
         })
-        box.addView(label("${members.count { it.online }} online dari ${members.size}", 12f, "#8F86A8"))
+        val summary = label("", 12f, "#8F86A8")
+        box.addView(summary)
 
         val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        for (m in members) {
-            val row = LinearLayout(this).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                background = shape("#1C1530", "#1C1530", 18)
-                setPadding(dp(10), dp(8), dp(12), dp(8))
-                alpha = if (m.online) 1f else 0.55f
+        var shown: List<Presence.Member>? = null
+        fun fill() {
+            // gambar ulang hanya kalau daftarnya berubah
+            if (shown == Presence.members) return
+            shown = Presence.members
+            val members = Presence.members.sortedByDescending { it.online }
+            summary.text = "${members.count { it.online }} online dari ${members.size}"
+            rows.removeAllViews()
+            for (m in members) {
+                val row = LinearLayout(this).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = shape("#1C1530", "#1C1530", 18)
+                    setPadding(dp(10), dp(8), dp(12), dp(8))
+                    alpha = if (m.online) 1f else 0.55f
+                }
+                row.addView(label(m.name.take(1).uppercase(), 16f, "#1A1029").apply {
+                    gravity = Gravity.CENTER
+                    setTypeface(typeface, Typeface.BOLD)
+                    background = shape("#C9962E", "#FFE9A3", 20)
+                }, LinearLayout.LayoutParams(dp(40), dp(40)))
+                row.addView(
+                    label(m.name + if (m.me) " (kamu)" else "", 15f, "#FFFFFF"),
+                    LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(12) }
+                )
+                row.addView(label(if (m.online) "● online" else "offline", 12f, if (m.online) "#3DCB85" else "#8F86A8"))
+                if (Presence.dev && !m.me) {
+                    row.addView(label("Hapus", 12f, "#FF6B7A").apply {
+                        setPadding(dp(14), dp(10), dp(4), dp(10))
+                        setOnClickListener { confirmKick(m.name, dialog) }
+                    })
+                }
+                rows.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
             }
-            row.addView(label(m.name.take(1).uppercase(), 16f, "#1A1029").apply {
-                gravity = Gravity.CENTER
-                setTypeface(typeface, Typeface.BOLD)
-                background = shape("#C9962E", "#FFE9A3", 20)
-            }, LinearLayout.LayoutParams(dp(40), dp(40)))
-            row.addView(
-                label(m.name + if (m.me) " (kamu)" else "", 15f, "#FFFFFF"),
-                LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(12) }
-            )
-            row.addView(label(if (m.online) "● online" else "offline", 12f, if (m.online) "#3DCB85" else "#8F86A8"))
-            if (Presence.dev && !m.me) {
-                row.addView(label("Hapus", 12f, "#FF6B7A").apply {
-                    setPadding(dp(14), dp(10), dp(4), dp(10))
-                    setOnClickListener { confirmKick(m.name, dialog) }
-                })
-            }
-            rows.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+            if (members.isEmpty()) rows.addView(label("Daftar anggota belum tersedia.", 14f, "#B7AFCB"))
         }
-        if (members.isEmpty()) rows.addView(label("Daftar anggota belum tersedia.", 14f, "#B7AFCB"))
+        fill()
         // daftar panjang bisa digulir, tombol Tutup tetap terlihat
-        val height = if (members.size > 5) dp(320) else -2
+        val height = if (Presence.members.size > 5) dp(320) else -2
         box.addView(ScrollView(this).apply { addView(rows) },
             LinearLayout.LayoutParams(-1, height).apply { topMargin = dp(8) })
 
@@ -249,7 +259,15 @@ class GrupActivity : Activity() {
 
         dialog.setContentView(box)
         dialog.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+        val refresh = object : Runnable {
+            override fun run() {
+                fill()
+                main.postDelayed(this, 1000)
+            }
+        }
+        dialog.setOnDismissListener { main.removeCallbacks(refresh) }
         dialog.show()
+        main.post(refresh)
         dialog.window?.setLayout((resources.displayMetrics.widthPixels * 0.88f).toInt(), -2)
     }
 

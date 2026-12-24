@@ -6,7 +6,7 @@ const scrypt = (password, salt) => crypto.scryptSync(password, salt, 32).toStrin
 const keyOf = (name) => "u_" + encodeURIComponent(name.toLowerCase());
 // Hanya akun ini yang boleh menghapus anggota.
 const DEV = "developer ryychi";
-const ONLINE_MS = 40000;
+const ONLINE_MS = 25000;
 
 const cleanName = (v) => String(v || "").trim().slice(0, 20);
 

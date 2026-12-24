@@ -29,7 +29,7 @@ object Presence {
     private val beat = object : Runnable {
         override fun run() {
             send()
-            main.postDelayed(this, 15000)
+            main.postDelayed(this, 10000)
         }
     }
 

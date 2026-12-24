@@ -85,10 +85,12 @@ class MainActivity : Activity() {
         VoiceService.listener = { runOnUiThread { render() } }
         VoiceService.chatVisible = false
         if (bubbleOn()) VoiceService.session?.let { if (it.active) it.setBubble(true) }
+        // keluar atau dikeluarkan saat aplikasi di belakang
+        if (homeShown && Account.token(this).isEmpty()) showLogin()
         render()
         renderGames() // ikon diperbarui setelah game dipasang dari Play Store
         Updater.check(this)
-        Push.sync(this, favorites())
+        if (Account.token(this).isNotEmpty()) Push.sync(this, favorites())
     }
 
     override fun onStop() {
@@ -104,6 +106,11 @@ class MainActivity : Activity() {
 
     /** Masuk atau daftar. Wajib sebelum bisa memakai aplikasi. */
     private fun showLogin() {
+        homeShown = false
+        if (prefs.getBoolean("kicked", false)) {
+            prefs.edit().remove("kicked").apply()
+            toast("Kamu dikeluarkan developer. Silakan masuk lagi")
+        }
         val old = username
         val root = page()
         val card = card()
@@ -168,7 +175,10 @@ class MainActivity : Activity() {
         show(root)
     }
 
+    private var homeShown = false
+
     private fun showHome() {
+        homeShown = true
         val root = page()
 
         val profile = card()
@@ -285,6 +295,16 @@ class MainActivity : Activity() {
         }
         account.addView(text("👑 $username", 22f, "#FFE9A3"), 0)
         account.addView(bubbleButton, 1, params(14))
+        val signOut = purpleButton("🚪 Keluar akun")
+        signOut.setOnClickListener {
+            AlertDialog.Builder(this, R.style.RedDialog)
+                .setTitle("Keluar akun?")
+                .setMessage("Untuk masuk lagi kamu butuh username dan sandi.")
+                .setPositiveButton("Keluar") { _, _ -> Account.logout(this) }
+                .setNegativeButton("Batal", null)
+                .show()
+        }
+        account.addView(signOut, params(14))
         if (resources.getBoolean(R.bool.tes_update)) {
             val test = purpleButton("🧪 Tes download update")
             test.setOnClickListener { Updater.check(this, force = true) }

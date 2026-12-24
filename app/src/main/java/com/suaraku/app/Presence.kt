@@ -16,9 +16,14 @@ object Presence {
 
     @Volatile var members: List<Member> = emptyList()
     @Volatile var available = false
+    /** true kalau akun ini developer (boleh menghapus anggota). */
+    @Volatile var dev = false
 
     private val main = Handler(Looper.getMainLooper())
     private var screens = 0
+    val visible get() = screens > 0
+    // satu antrean, supaya kabar "offline" tidak disalip laporan "online" yang lebih lama
+    private val queue = java.util.concurrent.Executors.newSingleThreadExecutor()
     private lateinit var app: Context
 
     private val beat = object : Runnable {
@@ -33,12 +38,17 @@ object Presence {
         application.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
             override fun onActivityStarted(activity: Activity) {
                 if (screens++ == 0) main.post(beat)
+                // sudah keluar atau dikeluarkan: halaman lain tidak boleh dibuka
+                if (Account.token(activity).isEmpty() && activity !is MainActivity && activity !is UpdateActivity) {
+                    Account.openLogin(activity)
+                }
             }
 
             override fun onActivityStopped(activity: Activity) {
                 if (--screens == 0) {
                     main.removeCallbacks(beat)
                     available = false
+                    if (!activity.isChangingConfigurations) send(offline = true)
                 }
             }
 
@@ -50,11 +60,12 @@ object Presence {
         })
     }
 
-    private fun send() {
+    fun send(offline: Boolean = false) {
         val name = app.getSharedPreferences("suaraku", Context.MODE_PRIVATE).getString("name", "").orEmpty()
-        if (name.isEmpty()) return
-        val body = JSONObject().put("id", ChatStore.myId(app)).put("name", name).toString()
-        Thread {
+        val token = Account.token(app)
+        if (name.isEmpty() || token.isEmpty()) return
+        val body = JSONObject().put("id", ChatStore.myId(app)).put("name", name).put("offline", offline).toString()
+        queue.execute {
             try {
                 val c = URL("https://suaraku-beta.vercel.app/online").openConnection() as HttpURLConnection
                 c.requestMethod = "POST"
@@ -63,17 +74,25 @@ object Presence {
                 c.doOutput = true
                 c.setRequestProperty("Content-Type", "application/json")
                 c.outputStream.use { it.write(body.toByteArray()) }
-                val list = JSONObject(c.inputStream.bufferedReader().use { it.readText() }).getJSONArray("members")
+                val reply = JSONObject(c.inputStream.bufferedReader().use { it.readText() })
+                // abaikan jawaban untuk sesi lama (sudah keluar lalu masuk lagi)
+                if (Account.token(app) != token) return@execute
+                if (reply.optBoolean("kicked")) {
+                    main.post { if (Account.token(app) == token) Account.kickedOut(app) }
+                    return@execute
+                }
+                val list = reply.getJSONArray("members")
                 members = List(list.length()) {
                     val m = list.getJSONObject(it)
                     Member(m.getString("name"), m.getBoolean("online"), m.getBoolean("me"))
                 }
-                available = true
+                dev = reply.optBoolean("dev")
+                available = !offline
             } catch (_: Exception) {
                 // server belum mendukung atau tidak ada internet
                 available = false
             }
-        }.start()
+        }
     }
 }
 

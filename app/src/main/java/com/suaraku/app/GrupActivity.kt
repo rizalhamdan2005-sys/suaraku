@@ -226,6 +226,12 @@ class GrupActivity : Activity() {
                 LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(12) }
             )
             row.addView(label(if (m.online) "● online" else "offline", 12f, if (m.online) "#3DCB85" else "#8F86A8"))
+            if (Presence.dev && !m.me) {
+                row.addView(label("Hapus", 12f, "#FF6B7A").apply {
+                    setPadding(dp(14), dp(10), dp(4), dp(10))
+                    setOnClickListener { confirmKick(m.name, dialog) }
+                })
+            }
             rows.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         }
         if (members.isEmpty()) rows.addView(label("Daftar anggota belum tersedia.", 14f, "#B7AFCB"))
@@ -245,6 +251,28 @@ class GrupActivity : Activity() {
         dialog.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
         dialog.show()
         dialog.window?.setLayout((resources.displayMetrics.widthPixels * 0.88f).toInt(), -2)
+    }
+
+    private fun confirmKick(name: String, members: android.app.Dialog) {
+        AlertDialog.Builder(this, R.style.RedDialog)
+            .setTitle("Hapus $name?")
+            .setMessage("Dia keluar dari room dan harus masuk lagi.")
+            .setPositiveButton("Hapus") { _, _ ->
+                val body = JSONObject().put("action", "kick").put("name", myName())
+                    .put("token", Account.token(this)).put("target", name)
+                Account.call(body) { code, reply ->
+                    if (code == 200) {
+                        Presence.members = Presence.members.filter { it.name != name }
+                        members.dismiss()
+                        Toast.makeText(this, "$name dihapus", Toast.LENGTH_SHORT).show()
+                    } else {
+                        val error = reply.optString("error").ifEmpty { "Server belum bisa dihubungi" }
+                        Toast.makeText(this, error, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            .setNegativeButton("Batal", null)
+            .show()
     }
 
     // ---------------------------------------------------------------- pesan sementara

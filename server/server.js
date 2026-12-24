@@ -7,7 +7,6 @@ const MAX_PER_ROOM = 5;
 let lastChat = 0;
 
 // ---- akun dan status online ----
-const seen = new Map(); // key nama -> { name, time }
 let account = null; // null kalau Firebase belum siap
 
 function readJson(req, limit, done) {
@@ -34,7 +33,14 @@ function accountRequest(req, res) {
   readJson(req, 20000, async (msg) => {
     if (!account) return json(res, 503, { error: "Server akun belum siap" });
     try {
-      json(res, 200, await account.handle(msg));
+      const result = await account.handle(msg);
+      // beri tahu HP yang dikeluarkan, termasuk yang aplikasinya sedang di belakang
+      if (result.kicked && messaging) {
+        await messaging
+          .send({ topic: "grup_global", data: { kind: "kick", target: result.kicked }, android: { priority: "high" } })
+          .catch((e) => console.error("Kabar hapus gagal:", e.message));
+      }
+      json(res, 200, result);
     } catch (e) {
       // kode error dari Firestore berupa angka kecil, bukan status HTTP
       if (e.code >= 400 && e.code < 600) return json(res, e.code, { error: e.message });
@@ -48,21 +54,13 @@ function online(req, res) {
   readJson(req, 500, async (msg) => {
     const name = String(msg.name || "").trim().slice(0, 20);
     if (!name) return json(res, 400, { error: "Data kurang" });
-    const me = "u_" + encodeURIComponent(name.toLowerCase());
-    seen.delete(me);
-    seen.set(me, { name, time: Date.now() });
-    if (seen.size > 200) seen.delete(seen.keys().next().value);
-
-    const all = new Map();
+    if (!account) return json(res, 503, { error: "Server akun belum siap" });
     try {
-      if (account) for (const [key, n] of await account.members()) all.set(key, { name: n, time: 0 });
+      json(res, 200, await account.beat(name, msg.offline === true));
     } catch (e) {
-      console.error("Daftar anggota gagal:", e.message);
+      console.error("Status online gagal:", e.message);
+      json(res, 500, { error: "Server bermasalah, coba lagi" });
     }
-    for (const [key, m] of seen) all.set(key, m);
-    json(res, 200, {
-      members: [...all].map(([key, m]) => ({ name: m.name, online: Date.now() - m.time < 40000, me: key === me })),
-    });
   });
 }
 

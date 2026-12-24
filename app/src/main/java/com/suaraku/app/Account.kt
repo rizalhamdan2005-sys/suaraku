@@ -1,6 +1,7 @@
 package com.suaraku.app
 
 import android.content.Context
+import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import org.json.JSONArray
@@ -45,6 +46,50 @@ object Account {
             }
             main.post { done(code, reply) }
         }.start()
+    }
+
+    /** Keluar akun atas kemauan sendiri. */
+    fun logout(context: Context) {
+        val app = context.applicationContext
+        val token = token(app)
+        if (token.isEmpty()) return
+        val name = prefs(app).getString("name", "").orEmpty()
+        Presence.send(offline = true)
+        call(JSONObject().put("action", "logout").put("name", name).put("token", token)) { _, _ -> }
+        endSession(app)
+        openLogin(app)
+    }
+
+    /** Dikeluarkan developer: tutup room dan video call, lalu wajib masuk lagi. */
+    fun kickedOut(context: Context) {
+        val app = context.applicationContext
+        if (token(app).isEmpty()) return
+        prefs(app).edit().putBoolean("kicked", true).apply()
+        endSession(app)
+        // dari belakang, Android tidak mengizinkan membuka layar; layar masuk muncul saat aplikasi dibuka
+        if (Presence.visible) openLogin(app)
+    }
+
+    private fun endSession(app: Context) {
+        prefs(app).edit().remove("token").remove("synced").apply()
+        Presence.members = emptyList()
+        Presence.available = false
+        Presence.dev = false
+        if (VoiceService.session?.active == true) {
+            try {
+                app.startService(Intent(app, VoiceService::class.java).setAction(VoiceService.ACTION_STOP))
+            } catch (_: Exception) {
+            }
+        }
+        VideoActivity.close?.invoke()
+        Push.leave(app)
+    }
+
+    fun openLogin(context: Context) {
+        context.startActivity(
+            Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        )
     }
 
     /** Simpan akun ke HP dan gabungkan data dari server dengan data di HP. */

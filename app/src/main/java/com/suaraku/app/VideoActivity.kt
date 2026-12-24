@@ -38,6 +38,8 @@ class VideoActivity : Activity() {
         /** true selama video call masih jalan, termasuk saat jadi jendela kecil. */
         @Volatile
         var running = false
+        /** Menutup video call dari luar (keluar akun). */
+        var close: (() -> Unit)? = null
         private const val MAX_BITRATE = 300_000 // per teman, supaya HP dan kuota tidak jebol
     }
 
@@ -78,6 +80,7 @@ class VideoActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         running = true
+        close = { finish() }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val needed = arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
         if (needed.all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }) startCall()
@@ -99,6 +102,7 @@ class VideoActivity : Activity() {
     override fun onDestroy() {
         hangUp()
         running = false
+        close = null
         super.onDestroy()
     }
 

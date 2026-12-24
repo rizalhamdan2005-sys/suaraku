@@ -4,6 +4,10 @@ const crypto = require("crypto");
 const sha = (v) => crypto.createHash("sha256").update(v).digest("hex");
 const scrypt = (password, salt) => crypto.scryptSync(password, salt, 32).toString("hex");
 const keyOf = (name) => "u_" + encodeURIComponent(name.toLowerCase());
+// Hanya akun ini yang boleh menghapus anggota.
+const DEV = "ryychi";
+const ONLINE_MS = 40000;
+
 const cleanName = (v) => String(v || "").trim().slice(0, 20);
 
 const list = (v, max, length) =>
@@ -23,6 +27,9 @@ class Fail extends Error {
 
 module.exports = function accounts(db) {
   const col = () => db.collection("accounts");
+  // satu dokumen untuk status online dan daftar yang dihapus, sama untuk semua instance server
+  const state = () => db.collection("state").doc("presence");
+  const mark = (change) => state().set(change, { merge: true });
   let names = new Map(); // key -> nama, cache daftar anggota
   let loadedAt = 0;
 
@@ -33,6 +40,29 @@ module.exports = function accounts(db) {
       loadedAt = Date.now();
     }
     return names;
+  }
+
+  async function beat(name, offline) {
+    const me = keyOf(name);
+    const doc = await state().get();
+    const { seen = {}, hidden = {} } = doc.data() || {};
+    const kicked = !!hidden[me];
+    if (!kicked) {
+      seen[me] = { name, time: offline ? 0 : Date.now() };
+      await mark({ seen: { [me]: seen[me] } });
+    }
+    const online = (key) => !!seen[key] && Date.now() - seen[key].time < ONLINE_MS;
+    const all = new Map(await members());
+    // akun yang baru daftar bisa belum ada di cache
+    for (const key of Object.keys(seen)) if (!all.has(key) && online(key)) all.set(key, seen[key].name);
+    const dev = me === keyOf(DEV);
+    return {
+      kicked,
+      dev,
+      members: [...all]
+        .filter(([key]) => !hidden[key])
+        .map(([key, n]) => ({ name: n, online: online(key), me: key === me })),
+    };
   }
 
   const addToken = (account, token) => [...(account.tokens || []), sha(token)].slice(-3);
@@ -58,6 +88,7 @@ module.exports = function accounts(db) {
         tx.set(ref, account);
       });
       names.set(keyOf(name), name);
+      await mark({ hidden: { [keyOf(name)]: false } });
       return { name, token, data: account.data };
     },
 
@@ -80,6 +111,7 @@ module.exports = function accounts(db) {
       });
       // dikembalikan (bukan dilempar) supaya hitungan salah sandi tetap tersimpan
       if (result instanceof Fail) throw result;
+      await mark({ hidden: { [keyOf(name)]: false } });
       return result;
     },
 
@@ -91,8 +123,38 @@ module.exports = function accounts(db) {
       return { ok: true };
     },
 
+    async logout({ name, token }) {
+      await db.runTransaction(async (tx) => {
+        const { ref, account } = await owned(tx, name, token);
+        tx.update(ref, { tokens: account.tokens.filter((t) => t !== sha(String(token))) });
+      });
+      await mark({ seen: { [keyOf(name)]: { name, time: 0 } } });
+      return { ok: true };
+    },
+
+    // developer mengeluarkan anggota: semua sesinya dicabut dan namanya disembunyikan sampai masuk lagi
+    async kick({ name, token, target }) {
+      if (keyOf(name) !== keyOf(DEV)) throw new Fail(403, "Khusus developer");
+      if (!target || keyOf(target) === keyOf(DEV)) throw new Fail(400, "Anggota tidak bisa dihapus");
+      await db.runTransaction(async (tx) => {
+        await owned(tx, name, token);
+        const ref = col().doc(keyOf(target));
+        if (!(await tx.get(ref)).exists) throw new Fail(404, "Anggota tidak ditemukan");
+        tx.update(ref, { tokens: [] });
+      });
+      await mark({
+        hidden: { [keyOf(target)]: true },
+        seen: { [keyOf(target)]: { name: target, time: 0 } },
+      });
+      return { ok: true, kicked: target };
+    },
+
     async rename({ name, token, newName }) {
       if (!newName) throw new Fail(400, "Username tidak boleh kosong");
+      // hak developer menempel pada username ini
+      if (keyOf(name) === keyOf(DEV) && keyOf(newName) !== keyOf(DEV)) {
+        throw new Fail(403, "Username developer tidak bisa diganti");
+      }
       await db.runTransaction(async (tx) => {
         const { ref, account } = await owned(tx, name, token);
         const next = col().doc(keyOf(newName));
@@ -104,6 +166,7 @@ module.exports = function accounts(db) {
       });
       names.delete(keyOf(name));
       names.set(keyOf(newName), newName);
+      if (keyOf(newName) !== keyOf(name)) await mark({ seen: { [keyOf(name)]: { name, time: 0 } } });
       return { name: newName };
     },
   };
@@ -112,8 +175,8 @@ module.exports = function accounts(db) {
     const action = Object.hasOwn(actions, msg.action) ? actions[msg.action] : null;
     const name = cleanName(msg.name);
     if (!action || !name) throw new Fail(400, "Data kurang");
-    return action({ ...msg, name, newName: cleanName(msg.newName), password: String(msg.password || "").slice(0, 100) });
+    return action({ ...msg, name, newName: cleanName(msg.newName), target: cleanName(msg.target), password: String(msg.password || "").slice(0, 100) });
   }
 
-  return { handle, members, keyOf };
+  return { handle, beat };
 };

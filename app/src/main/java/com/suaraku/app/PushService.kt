@@ -7,6 +7,8 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import com.google.firebase.messaging.FirebaseMessaging
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
@@ -23,6 +25,18 @@ object Push {
     fun joinGroup() {
         try {
             FirebaseMessaging.getInstance().subscribeToTopic("grup_global")
+        } catch (_: Exception) {
+        }
+    }
+
+    /** Berhenti menerima chat dan ajakan setelah keluar akun. */
+    fun leave(context: Context) {
+        try {
+            val prefs = context.getSharedPreferences("suaraku", Context.MODE_PRIVATE)
+            val messaging = FirebaseMessaging.getInstance()
+            for (t in prefs.getStringSet("topics", emptySet()).orEmpty()) messaging.unsubscribeFromTopic(t)
+            messaging.unsubscribeFromTopic("grup_global")
+            prefs.edit().remove("topics").apply()
         } catch (_: Exception) {
         }
     }
@@ -74,6 +88,14 @@ object ChatStore {
 /** Menerima chat grup dan ajakan mabar lewat Firebase. */
 class PushService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
+        if (Account.token(this).isEmpty()) return
+        if (message.data["kind"] == "kick") {
+            val name = getSharedPreferences("suaraku", MODE_PRIVATE).getString("name", "").orEmpty()
+            if (name.equals(message.data["target"], ignoreCase = true)) {
+                Handler(Looper.getMainLooper()).post { Account.kickedOut(this) }
+            }
+            return
+        }
         if (message.data["kind"] == "chat") {
             onChat(message.data)
             return

@@ -223,7 +223,11 @@ class MainActivity : Activity() {
         bubbleButton.setOnClickListener { toggleBubble() }
 
         val creditButton = goldButton("✨ Credit")
-        creditButton.setOnClickListener { startActivity(Intent(this, CreditActivity::class.java)) }
+        creditButton.setOnClickListener {
+            startActivity(Intent(this, CreditActivity::class.java))
+            @Suppress("DEPRECATION")
+            overridePendingTransition(android.R.anim.slide_in_left, android.R.anim.fade_out)
+        }
         root.addView(creditButton, params(12))
 
         val home = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -250,7 +254,7 @@ class MainActivity : Activity() {
         val add = goldButton("+ Tambah game")
         add.setOnClickListener { pickGame() }
         games.addView(add, params(14))
-        games.addView(text("Tahan lama game tambahan untuk menghapus", 12f, "#7D7396"), params(8, -2))
+        games.addView(text("Tahan lama untuk menghapus dari daftar", 12f, "#7D7396"), params(8, -2))
         root.addView(games, params(0, -2))
         renderGames()
         pages = listOf(home, View(this), favorite, account, View(this), games)
@@ -273,7 +277,11 @@ class MainActivity : Activity() {
                 1 -> startActivity(Intent(this, if (VoiceService.session?.active == true) ChatActivity::class.java else GrupActivity::class.java))
                 4 -> openVideo()
                 else -> openTab(index)
-            }  }
+            }
+                // Chat dan Video membuka layar baru
+                @Suppress("DEPRECATION")
+                if (index == 1 || index == 4) overridePendingTransition(android.R.anim.slide_in_left, android.R.anim.fade_out)
+            }
             nav.addView(item, LinearLayout.LayoutParams(0, dp(56), 1f).apply { setMargins(dp(2), 0, dp(2), 0) })
             item
         }
@@ -298,6 +306,16 @@ class MainActivity : Activity() {
         VoiceService.chatVisible = false
         pages.forEachIndexed { i, page -> page.visibility = if (i == index) View.VISIBLE else View.GONE }
         navButtons.forEachIndexed { i, b -> b.alpha = if (i == index) 1f else 0.55f }
+        val page = pages[index]
+        page.animate().cancel()
+        page.alpha = 0f
+        page.translationY = dp(30).toFloat()
+        page.animate().alpha(1f).translationY(0f).setDuration(300).start()
+        navButtons[index].apply {
+            scaleX = 0.85f
+            scaleY = 0.85f
+            animate().scaleX(1f).scaleY(1f).setDuration(200).start()
+        }
     }
 
     private fun openVideo() {
@@ -334,8 +352,15 @@ class MainActivity : Activity() {
         if (!::gameList.isInitialized) return
         gameList.removeAllViews()
         for ((label, packages) in defaultGames) {
+            val id = packages.first()
+            if (id in hiddenGames()) continue
             val installed = packages.firstOrNull { packageManager.getLaunchIntentForPackage(it) != null }
-            gameList.addView(gameButton(label, installed ?: packages.first()), params(10, 64))
+            val item = gameButton(label, installed ?: id)
+            item.setOnLongClickListener {
+                confirmRemove(label) { saveHidden(hiddenGames() + id) }
+                true
+            }
+            gameList.addView(item, params(10, 64))
         }
         val defaults = defaultGames.flatMap { it.second }.toSet()
         for (pkg in (addedGames() - defaults).sorted()) {
@@ -346,11 +371,27 @@ class MainActivity : Activity() {
             }
             val item = gameButton(label, pkg)
             item.setOnLongClickListener {
-                saveGames(addedGames() - pkg)
+                confirmRemove(label) { saveGames(addedGames() - pkg) }
                 true
             }
             gameList.addView(item, params(10, 64))
         }
+    }
+
+    private fun hiddenGames(): Set<String> = prefs.getStringSet("hiddenGames", emptySet()) ?: emptySet()
+
+    private fun saveHidden(ids: Set<String>) {
+        prefs.edit().putStringSet("hiddenGames", HashSet(ids)).apply()
+        renderGames()
+    }
+
+    private fun confirmRemove(label: String, remove: () -> Unit) {
+        AlertDialog.Builder(this)
+            .setTitle("Hapus $label dari daftar?")
+            .setMessage("Gamenya tetap terpasang di HP.")
+            .setPositiveButton("Hapus") { _, _ -> remove() }
+            .setNegativeButton("Batal", null)
+            .show()
     }
 
     private fun gameButton(label: String, pkg: String): Button {
@@ -380,14 +421,21 @@ class MainActivity : Activity() {
     /** Pilih aplikasi apa saja yang terpasang untuk ditambahkan ke daftar. */
     private fun pickGame() {
         val query = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val apps = packageManager.queryIntentActivities(query, 0)
+        val installed = packageManager.queryIntentActivities(query, 0)
             .map { it.loadLabel(packageManager).toString() to it.activityInfo.packageName }
             .filter { it.second != packageName }
+        val defaults = defaultGames.flatMap { it.second }.toSet()
+        val removed = defaultGames.filter { it.second.first() in hiddenGames() }
+            .map { it.first to it.second.first() }
+        val apps = (removed + installed.filter { it.second !in defaults })
             .distinctBy { it.second }
             .sortedBy { it.first.lowercase() }
         AlertDialog.Builder(this)
             .setTitle("Pilih game")
-            .setItems(apps.map { it.first }.toTypedArray()) { _, i -> saveGames(addedGames() + apps[i].second) }
+            .setItems(apps.map { it.first }.toTypedArray()) { _, i ->
+                val pkg = apps[i].second
+                if (pkg in hiddenGames()) saveHidden(hiddenGames() - pkg) else saveGames(addedGames() + pkg)
+            }
             .show()
     }
 

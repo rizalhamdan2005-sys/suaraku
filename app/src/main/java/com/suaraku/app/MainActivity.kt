@@ -34,7 +34,8 @@ class MainActivity : Activity() {
     private lateinit var randomButton: Button
     private lateinit var logoutButton: Button
     private lateinit var statusText: TextView
-    private lateinit var peopleText: TextView
+    private lateinit var squadList: LinearLayout
+    private lateinit var bubbleButton: Button
 
     private lateinit var roomCard: LinearLayout
     private lateinit var gameCard: LinearLayout
@@ -79,6 +80,7 @@ class MainActivity : Activity() {
         super.onStart()
         VoiceService.listener = { runOnUiThread { render() } }
         VoiceService.chatVisible = false
+        if (bubbleOn()) VoiceService.session?.let { if (it.active) it.setBubble(true) }
         render()
         Updater.check(this)
         Push.sync(this, favorites())
@@ -196,8 +198,8 @@ class MainActivity : Activity() {
 
         val members = card()
         members.addView(text("⚔️ SQUAD", 20f, "#FFE9A3"))
-        peopleText = text("", 17f, "#FFE9A3")
-        members.addView(peopleText, params(10, -2))
+        squadList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        members.addView(squadList, params(10, -2))
         members.addView(muteButton, params(14))
         root.addView(members, params(0, -2))
         gameCard = members
@@ -213,6 +215,9 @@ class MainActivity : Activity() {
             showLogin()
         }
         root.addView(logoutButton, params(20))
+
+        bubbleButton = purpleButton("")
+        bubbleButton.setOnClickListener { toggleBubble() }
 
         val creditButton = goldButton("✨ Credit")
         creditButton.setOnClickListener { startActivity(Intent(this, CreditActivity::class.java)) }
@@ -233,6 +238,7 @@ class MainActivity : Activity() {
             account.addView(view, lp)
         }
         account.addView(text("👑 $username", 22f, "#FFE9A3"), 0)
+        account.addView(bubbleButton, 1, params(14))
         root.addView(account, params(0, -2))
         pages = listOf(home, View(this), favorite, account)
         showWithNav(root)
@@ -416,10 +422,32 @@ class MainActivity : Activity() {
         updateLevel()
         muteButton.text = if (s?.muted == true) "🔇 Nyalakan mic" else "🎤 Mute mic"
         statusText.text = s?.status ?: VoiceService.lastStatus ?: "Belum terhubung"
-        peopleText.text = if (active) s!!.participants().joinToString("\n") else "Belum ada siapa-siapa"
+        squadList.removeAllViews()
+        if (active) {
+            for (m in s!!.participants()) squadList.addView(memberRow(this, m), params(8, -2))
+        }
+        bubbleButton.text = if (bubbleOn()) "Mic melayang: ON" else "Mic melayang: OFF"
         roomInput.isEnabled = !active
         randomButton.visibility = if (active) View.GONE else View.VISIBLE
         logoutButton.visibility = if (active) View.GONE else View.VISIBLE
+    }
+
+    private fun bubbleOn() = prefs.getBoolean("bubble", true)
+
+    private fun toggleBubble() {
+        val on = !bubbleOn()
+        val s = VoiceService.session
+        if (s != null) s.setBubble(on) else prefs.edit().putBoolean("bubble", on).apply()
+        if (on && Build.VERSION.SDK_INT >= 26 && !Settings.canDrawOverlays(this)) {
+            toast("Izinkan tampil di atas aplikasi lain")
+            try {
+                startActivity(
+                    Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+                )
+            } catch (_: Exception) {
+            }
+        }
+        render()
     }
 
     // ---------------------------------------------------------------- level

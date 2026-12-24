@@ -104,6 +104,7 @@ class VoiceSession(
                         if (!active || id !in connections) return@post
                         val changedThem = setTalking(id, theirs > 0.02)
                         val changedMe = setTalking("me", !muted && mine > 0.02)
+                        if (changedMe) updateBubble()
                         if (changedThem || changedMe) onChange()
                     }
                 }
@@ -224,13 +225,10 @@ class VoiceSession(
         onChange()
     }
 
-    fun participants(): List<String> {
-        val me = if ("me" in talking && !muted) "🗣️ " else ""
-        val list = mutableListOf(me + "Kamu ($myName)" + if (muted) "  (mute)" else "")
-        for ((id, n) in names) {
-            val mark = if (id in talking) "🗣️ " else if (id in linked) "● " else "○ "
-            list.add(mark + n)
-        }
+    fun participants(): List<Member> {
+        // Status mute teman tidak dikirim lewat jaringan, jadi "Mic mati" hanya untuk kamu.
+        val list = mutableListOf(Member("Kamu ($myName)", "me" in talking && !muted, muted, true))
+        for ((id, n) in names) list.add(Member(n, id in talking, false, id in linked))
         return list
     }
 
@@ -395,21 +393,37 @@ class VoiceSession(
 
     private fun windows() = appContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
+    private val prefs get() = appContext.getSharedPreferences("suaraku", Context.MODE_PRIVATE)
+    private var closeTarget: TextView? = null
+    private val dimBubble = Runnable {
+        bubble?.animate()?.alpha(0.4f)?.scaleX(0.7f)?.scaleY(0.7f)?.setDuration(250)?.start()
+    }
+
+    /** Dipanggil dari saklar di layar: tampilkan atau sembunyikan mic melayang. */
+    fun setBubble(on: Boolean) {
+        prefs.edit().putBoolean("bubble", on).apply()
+        if (on && active) showBubble() else hideBubble()
+        onChange()
+    }
+
+    private fun overlayParams(size: Int, extraFlags: Int = 0) = WindowManager.LayoutParams(
+        size, size,
+        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or extraFlags,
+        PixelFormat.TRANSLUCENT
+    )
+
     private fun showBubble() {
-        if (bubble != null || Build.VERSION.SDK_INT < 26 || !Settings.canDrawOverlays(appContext)) return
-        val size = (56 * appContext.resources.displayMetrics.density).toInt()
-        val params = WindowManager.LayoutParams(
-            size, size,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-            PixelFormat.TRANSLUCENT
-        ).apply {
+        if (bubble != null || !prefs.getBoolean("bubble", true)) return
+        if (Build.VERSION.SDK_INT < 26 || !Settings.canDrawOverlays(appContext)) return
+        val size = (52 * appContext.resources.displayMetrics.density).toInt()
+        val params = overlayParams(size).apply {
             gravity = Gravity.TOP or Gravity.START
             x = 0
             y = size * 3
         }
         val view = TextView(appContext).apply {
-            textSize = 24f
+            textSize = 22f
             gravity = Gravity.CENTER
             setOnClickListener { toggleMute() }
         }
@@ -421,6 +435,11 @@ class VoiceSession(
         view.setOnTouchListener { v, e ->
             when (e.action) {
                 MotionEvent.ACTION_DOWN -> {
+                    main.removeCallbacks(dimBubble)
+                    v.animate().cancel()
+                    v.alpha = 1f
+                    v.scaleX = 1f
+                    v.scaleY = 1f
                     downX = e.rawX
                     downY = e.rawY
                     startX = params.x
@@ -430,33 +449,97 @@ class VoiceSession(
                 MotionEvent.ACTION_MOVE -> {
                     val dx = (e.rawX - downX).toInt()
                     val dy = (e.rawY - downY).toInt()
-                    if (Math.abs(dx) > 12 || Math.abs(dy) > 12) moved = true
+                    if (!moved && (Math.abs(dx) > 12 || Math.abs(dy) > 12)) {
+                        moved = true
+                        showCloseTarget()
+                    }
                     if (moved) {
                         params.x = startX + dx
                         params.y = startY + dy
                         windows().updateViewLayout(v, params)
+                        closeTarget?.let { it.alpha = if (overClose(e)) 1f else 0.7f }
                     }
                 }
-                MotionEvent.ACTION_UP -> if (!moved) v.performClick()
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val close = moved && e.action == MotionEvent.ACTION_UP && overClose(e)
+                    hideCloseTarget()
+                    if (close) {
+                        main.post { setBubble(false) }
+                    } else {
+                        if (moved) {
+                            // Nempel ke pinggir terdekat supaya tidak menutupi game.
+                            val screen = appContext.resources.displayMetrics.widthPixels
+                            params.x = if (params.x + size / 2 < screen / 2) 0 else screen - size
+                            windows().updateViewLayout(v, params)
+                        } else if (e.action == MotionEvent.ACTION_UP) {
+                            v.performClick()
+                        }
+                        main.postDelayed(dimBubble, 3000L)
+                    }
+                }
             }
             true
         }
         bubble = view
         updateBubble()
         windows().addView(view, params)
+        main.postDelayed(dimBubble, 3000L)
+    }
+
+    private fun showCloseTarget() {
+        if (closeTarget != null || Build.VERSION.SDK_INT < 26) return
+        val d = appContext.resources.displayMetrics.density
+        val params = overlayParams((72 * d).toInt(), WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE).apply {
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            y = (48 * d).toInt()
+        }
+        val view = TextView(appContext).apply {
+            text = "✕"
+            textSize = 28f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            alpha = 0.7f
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#A32D2D"))
+            }
+        }
+        closeTarget = view
+        windows().addView(view, params)
+    }
+
+    private fun overClose(e: MotionEvent): Boolean {
+        val target = closeTarget ?: return false
+        if (target.width == 0) return false
+        val pos = IntArray(2)
+        target.getLocationOnScreen(pos)
+        val dx = e.rawX - (pos[0] + target.width / 2f)
+        val dy = e.rawY - (pos[1] + target.height / 2f)
+        return Math.hypot(dx.toDouble(), dy.toDouble()) < target.width
+    }
+
+    private fun hideCloseTarget() {
+        closeTarget?.let { windows().removeView(it) }
+        closeTarget = null
     }
 
     private fun updateBubble() {
         val view = bubble ?: return
-        view.text = if (muted) "🔇" else "🎤"
+        val speaking = !muted && "me" in talking
+        view.text = if (muted) "🔇" else if (speaking) "⚡" else "🎤"
         view.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(Color.parseColor(if (muted) "#CC8B1E2D" else "#CC2A1450"))
-            setStroke(4, Color.parseColor("#E6C068"))
+            setColor(Color.parseColor("#E6171A36"))
+            setStroke(
+                if (speaking) 8 else 5,
+                Color.parseColor(if (muted) "#FF4D7D" else if (speaking) "#22E4FF" else "#8B5CF6")
+            )
         }
     }
 
     private fun hideBubble() {
+        main.removeCallbacks(dimBubble)
+        hideCloseTarget()
         bubble?.let { windows().removeView(it) }
         bubble = null
     }

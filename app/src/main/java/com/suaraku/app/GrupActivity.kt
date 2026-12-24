@@ -157,7 +157,7 @@ class GrupActivity : Activity() {
 
     private fun askName() {
         val field = EditText(this).apply { filters = arrayOf(InputFilter.LengthFilter(20)) }
-        AlertDialog.Builder(this)
+        AlertDialog.Builder(this, R.style.RedDialog)
             .setTitle("Nama kamu di Royal Squad")
             .setView(field)
             .setCancelable(false)
@@ -172,7 +172,7 @@ class GrupActivity : Activity() {
 
     private fun chooseTimer() {
         val current = timerValues.indexOf(prefs().getLong("timer", 0L)).coerceAtLeast(0)
-        AlertDialog.Builder(this)
+        AlertDialog.Builder(this, R.style.RedDialog)
             .setTitle("Pesan sementara (di HP ini)")
             .setSingleChoiceItems(timerNames, current) { dialog, index ->
                 cleanUp()

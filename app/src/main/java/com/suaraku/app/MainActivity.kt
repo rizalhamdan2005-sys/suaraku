@@ -386,7 +386,7 @@ class MainActivity : Activity() {
     }
 
     private fun confirmRemove(label: String, remove: () -> Unit) {
-        AlertDialog.Builder(this)
+        AlertDialog.Builder(this, R.style.RedDialog)
             .setTitle("Hapus $label dari daftar?")
             .setMessage("Gamenya tetap terpasang di HP.")
             .setPositiveButton("Hapus") { _, _ -> remove() }

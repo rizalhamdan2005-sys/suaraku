@@ -5,4 +5,11 @@
         <item name="android:statusBarColor">#101418</item>
         <item name="android:navigationBarColor">#101418</item>
     </style>
+    <style name="RedDialog" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/dialog_red</item>
+        <item name="android:textColorPrimary">#FFFFFF</item>
+        <item name="android:textColorAlertDialogListItem">#FFFFFF</item>
+        <item name="android:textColorSecondary">#FFD0D5</item>
+        <item name="android:colorAccent">#FFD777</item>
+    </style>
 </resources>

@@ -10,7 +10,6 @@ import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.drawable.GradientDrawable
 import android.media.ExifInterface
-import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
@@ -21,6 +20,7 @@ import android.text.Editable
 import android.text.InputFilter
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.widget.EditText
 import android.widget.ImageView
@@ -54,7 +54,10 @@ class ChatActivity : Activity() {
     private var recordFile: File? = null
     private var recordStart = 0L
     private var mutedForRecord = false
-    private var player: MediaPlayer? = null
+    private var locked = false
+    private var downX = 0f
+    private var downY = 0f
+    private var holding = false
 
     private val tick = object : Runnable {
         override fun run() {
@@ -115,7 +118,13 @@ class ChatActivity : Activity() {
         subtitle = label("", 12f, "#00E5FF")
         names.addView(title)
         names.addView(subtitle)
-        header.addView(names)
+        header.addView(names, LinearLayout.LayoutParams(0, -2, 1f))
+        header.addView(label("✦ Royal Squad", 12f, "#1A1029").apply {
+            gravity = Gravity.CENTER
+            background = shape("#E6C068", 17)
+            setPadding(dp(12), 0, dp(12), 0)
+            setOnClickListener { startActivity(Intent(this@ChatActivity, GrupActivity::class.java)) }
+        }, LinearLayout.LayoutParams(-2, dp(34)))
         root.addView(header)
 
         list = LinearLayout(this).apply {
@@ -172,6 +181,7 @@ class ChatActivity : Activity() {
         bar.addView(input, LinearLayout.LayoutParams(0, -2, 1f))
         send = round("🎤", "#FFD777") { onSend() }
         bar.addView(send, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(8) })
+        setupHoldToRecord()
         root.addView(bar)
 
         setContentView(root)
@@ -186,8 +196,7 @@ class ChatActivity : Activity() {
         main.removeCallbacks(tick)
         VoiceService.chatVisible = false
         stopRecording(false)
-        player?.release()
-        player = null
+        VoicePlayer.release()
         super.onPause()
     }
 
@@ -203,13 +212,16 @@ class ChatActivity : Activity() {
         typing.text = s?.typing?.let { "$it sedang mengetik…" } ?: ""
         if (recorder != null) {
             val seconds = (System.currentTimeMillis() - recordStart) / 1000
-            typing.text = "● Merekam $seconds dtk (ketuk ➤ untuk kirim, 📷 untuk batal)"
+            val dot = if (System.currentTimeMillis() / 500 % 2 == 0L) "🔴" else "⚪"
+            val hint = if (locked) "🔒 terkunci · ➤ kirim · 📷 batal" else "‹ geser batal · ↑ kunci"
+            typing.text = "$dot %d:%02d   $hint".format(seconds / 60, seconds % 60)
             if (seconds >= 60) stopRecording(true)
         }
         updateSendIcon()
 
         val chat = s?.chat ?: emptyList<ChatMessage>()
         if (s === shownSession && chat.size == shown) return
+        val fresh = if (s === shownSession && shown >= 0) chat.size - shown else 0
         shownSession = s
         shown = chat.size
         list.removeAllViews()
@@ -217,6 +229,16 @@ class ChatActivity : Activity() {
             list.addView(label("Belum ada pesan", 14f, "#BFB3D9").apply { gravity = Gravity.CENTER })
         }
         for (m in chat.takeLast(60)) addBubble(m)
+        // animasi hanya untuk pesan yang baru masuk atau baru dikirim
+        for (i in max(0, list.childCount - fresh) until list.childCount) {
+            list.getChildAt(i).apply {
+                alpha = 0f
+                scaleX = 0.8f
+                scaleY = 0.8f
+                translationY = dp(40).toFloat()
+                animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0f).setDuration(280).start()
+            }
+        }
         scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
     }
 
@@ -242,10 +264,7 @@ class ChatActivity : Activity() {
                 bubble.addView(image, LinearLayout.LayoutParams(-2, -2))
             }
             m.kind == "voice" && file != null -> {
-                bubble.addView(label("▶  Pesan suara  ${m.seconds} dtk", 15f, "#FFFFFF").apply {
-                    setPadding(0, dp(6), dp(12), dp(6))
-                    setOnClickListener { play(file) }
-                }, LinearLayout.LayoutParams(-2, -2))
+                bubble.addView(VoiceNoteView(this, file, m.seconds), LinearLayout.LayoutParams(-2, -2))
             }
             else -> bubble.addView(label(m.text, 15f, "#FFFFFF").apply {
                 maxWidth = widest
@@ -296,11 +315,50 @@ class ChatActivity : Activity() {
         when {
             recorder != null -> stopRecording(true)
             value.isNotEmpty() -> if (sendText(value)) input.setText("")
-            else -> startRecording()
+            else -> Unit // rekam dengan menahan tombol mic
         }
     }
 
     // ---------------------------------------------------------------- pesan suara
+
+    /** Tahan untuk merekam, lepas untuk kirim, geser kiri batal, geser atas kunci. */
+    private fun setupHoldToRecord() {
+        send.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    holding = recorder == null && input.text.isBlank()
+                    if (holding) {
+                        downX = e.rawX
+                        downY = e.rawY
+                        locked = false
+                        startRecording()
+                        if (recorder != null) v.animate().scaleX(1.4f).scaleY(1.4f).setDuration(150).start()
+                    }
+                }
+                MotionEvent.ACTION_MOVE -> if (holding && recorder != null && !locked) {
+                    if (e.rawX - downX < -dp(90)) {
+                        holding = false
+                        stopRecording(false)
+                        toast("Rekaman dibatalkan")
+                    } else if (e.rawY - downY < -dp(70)) {
+                        locked = true
+                        v.animate().scaleX(1f).scaleY(1f).setDuration(150).start()
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (holding) {
+                    holding = false
+                    if (recorder != null && !locked) {
+                        val short = System.currentTimeMillis() - recordStart < 700
+                        stopRecording(e.actionMasked == MotionEvent.ACTION_UP && !short)
+                        if (short) toast("Tahan tombol mic untuk merekam")
+                    }
+                    return@setOnTouchListener true
+                }
+            }
+            // selain mode tahan, tombol bekerja seperti biasa (kirim)
+            holding
+        }
+    }
 
     private fun startRecording() {
         val s = ready() ?: return
@@ -334,6 +392,7 @@ class ChatActivity : Activity() {
     private fun stopRecording(keep: Boolean) {
         val r = recorder ?: return
         recorder = null
+        send.animate().scaleX(1f).scaleY(1f).setDuration(150).start()
         var ok = keep
         try {
             r.stop()
@@ -348,19 +407,6 @@ class ChatActivity : Activity() {
         val file = recordFile ?: return
         val seconds = max(1, ((System.currentTimeMillis() - recordStart) / 1000).toInt())
         if (ok) ready()?.sendFile("voice", file, seconds) else file.delete()
-    }
-
-    private fun play(file: File) {
-        try {
-            player?.release()
-            player = MediaPlayer().apply {
-                setDataSource(file.absolutePath)
-                prepare()
-                start()
-            }
-        } catch (_: Exception) {
-            toast("Pesan suara tidak bisa diputar")
-        }
     }
 
     // ---------------------------------------------------------------- foto

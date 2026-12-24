@@ -3,13 +3,20 @@ package com.suaraku.app
 import android.app.Activity
 import android.app.AlertDialog
 import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Shader
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.InputFilter
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
 import android.view.Gravity
 import android.view.View
-import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -29,7 +36,7 @@ class GrupActivity : Activity() {
     private lateinit var list: LinearLayout
     private lateinit var scroll: ScrollView
     private lateinit var input: EditText
-    private lateinit var send: Button
+    private lateinit var send: TextView
     private var shown = ""
 
     private val day = 24L * 60 * 60 * 1000
@@ -47,51 +54,89 @@ class GrupActivity : Activity() {
 
     private fun prefs() = getSharedPreferences("chatgrup", MODE_PRIVATE)
 
+    private fun shape(start: String, end: String, radius: Int, line: String? = null) =
+        GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            intArrayOf(Color.parseColor(start), Color.parseColor(end))
+        ).apply {
+            cornerRadius = dp(radius).toFloat()
+            if (line != null) setStroke(dp(1), Color.parseColor(line))
+        }
+
+    private fun label(value: String, size: Float, color: String) = TextView(this).apply {
+        text = value
+        textSize = size
+        setTextColor(Color.parseColor(color))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Push.joinGroup()
+        window.statusBarColor = Color.parseColor("#140E24")
+        window.navigationBarColor = Color.parseColor("#07060D")
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#0F0A1F"))
+            background = shape("#140E24", "#07060D", 0)
         }
+
         val header = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.parseColor("#2A1450"))
-            setPadding(dp(16), dp(8), dp(8), dp(8))
+            setPadding(dp(8), dp(12), dp(14), dp(12))
         }
-        header.addView(TextView(this).apply {
-            text = "👥 SuaraKu Grup"
-            textSize = 18f
-            setTextColor(Color.WHITE)
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        header.addView(Button(this).apply {
-            text = "⏱"
-            setOnClickListener { chooseTimer() }
+        header.addView(label("‹", 30f, "#E6C068").apply {
+            gravity = Gravity.CENTER
+            setOnClickListener { finish() }
+        }, LinearLayout.LayoutParams(dp(40), dp(44)))
+        val names = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        names.addView(label("✦ ROYAL SQUAD ✦", 19f, "#E6C068").apply {
+            setTypeface(Typeface.SERIF, Typeface.BOLD)
+            letterSpacing = 0.08f
+            paint.shader = LinearGradient(
+                0f, 0f, dp(220).toFloat(), 0f,
+                intArrayOf(Color.parseColor("#B8862B"), Color.parseColor("#FFF1B8"), Color.parseColor("#B8862B")),
+                null, Shader.TileMode.CLAMP
+            )
         })
+        names.addView(label("Lounge para player", 12f, "#8F86A8"))
+        header.addView(names, LinearLayout.LayoutParams(0, -2, 1f))
+        header.addView(label("⏱", 18f, "#E6C068").apply {
+            gravity = Gravity.CENTER
+            background = shape("#1C1530", "#1C1530", 20, "#66E6C068")
+            setOnClickListener { chooseTimer() }
+        }, LinearLayout.LayoutParams(dp(40), dp(40)))
         root.addView(header)
+        root.addView(View(this).apply { setBackgroundColor(Color.parseColor("#33E6C068")) },
+            LinearLayout.LayoutParams(-1, dp(1)))
 
         list = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setPadding(dp(14), dp(10), dp(14), dp(10))
         }
         scroll = ScrollView(this).apply { addView(list) }
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
-        val bar = LinearLayout(this).apply { setPadding(dp(8), 0, dp(8), dp(8)) }
+        val bar = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(6), dp(12), dp(12))
+        }
         input = EditText(this).apply {
-            hint = "Tulis pesan"
+            hint = "Tulis pesan…"
+            textSize = 15f
             maxLines = 4
             filters = arrayOf(InputFilter.LengthFilter(400))
             setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor("#9A8FBA"))
+            setHintTextColor(Color.parseColor("#6F6785"))
+            background = shape("#1C1530", "#1C1530", 24, "#44E6C068")
+            setPadding(dp(18), dp(12), dp(18), dp(12))
         }
         bar.addView(input, LinearLayout.LayoutParams(0, -2, 1f))
-        send = Button(this).apply {
-            text = "➤"
+        send = label("➤", 19f, "#1A1029").apply {
+            gravity = Gravity.CENTER
+            background = shape("#C9962E", "#FFE9A3", 24)
             setOnClickListener { onSend() }
         }
-        bar.addView(send)
+        bar.addView(send, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(10) })
         root.addView(bar)
         setContentView(root)
 
@@ -113,7 +158,7 @@ class GrupActivity : Activity() {
     private fun askName() {
         val field = EditText(this).apply { filters = arrayOf(InputFilter.LengthFilter(20)) }
         AlertDialog.Builder(this)
-            .setTitle("Nama kamu di grup")
+            .setTitle("Nama kamu di Royal Squad")
             .setView(field)
             .setCancelable(false)
             .setPositiveButton("Simpan") { _, _ ->
@@ -130,7 +175,7 @@ class GrupActivity : Activity() {
         AlertDialog.Builder(this)
             .setTitle("Pesan sementara (di HP ini)")
             .setSingleChoiceItems(timerNames, current) { dialog, index ->
-                cleanUp() // pesan lama tetap ikut aturan sebelumnya
+                cleanUp()
                 prefs().edit()
                     .putLong("timer", timerValues[index])
                     .putLong("timerSejak", System.currentTimeMillis())
@@ -140,7 +185,6 @@ class GrupActivity : Activity() {
             .show()
     }
 
-    /** Beri batas waktu ke pesan baru, lalu hapus yang sudah lewat. */
     private fun cleanUp(): List<JSONObject> = synchronized(ChatStore) {
         val timer = prefs().getLong("timer", 0L)
         val since = prefs().getLong("timerSejak", 0L)
@@ -168,18 +212,35 @@ class GrupActivity : Activity() {
         if (stamp == shown) return
         shown = stamp
         list.removeAllViews()
+        if (chat.isEmpty()) {
+            list.addView(label("✦\nBelum ada pesan.\nSapa squad kamu duluan!", 14f, "#8F86A8").apply {
+                gravity = Gravity.CENTER
+                setPadding(0, dp(120), 0, 0)
+            }, LinearLayout.LayoutParams(-1, -2))
+        }
         val me = ChatStore.myId(this)
         val clock = SimpleDateFormat("HH.mm", Locale.getDefault())
         for (m in chat) {
             val mine = m.optString("sender") == me
+            val line = SpannableStringBuilder()
+            fun add(value: String, color: String, size: Float) {
+                val start = line.length
+                line.append(value)
+                line.setSpan(ForegroundColorSpan(Color.parseColor(color)), start, line.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                line.setSpan(RelativeSizeSpan(size), start, line.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            if (!mine) add(m.optString("name") + "\n", "#E6C068", 0.8f)
+            add(m.optString("text"), "#FFFFFF", 1f)
+            add("  " + clock.format(Date(m.optLong("time"))), "#B7AFCB", 0.7f)
+
             val bubble = TextView(this).apply {
-                val who = if (mine) "" else m.optString("name") + "\n"
-                text = "$who${m.optString("text")}\n${clock.format(Date(m.optLong("time")))}"
+                text = line
                 textSize = 15f
-                setTextColor(Color.WHITE)
-                setBackgroundColor(Color.parseColor(if (mine) "#6D3FC0" else "#2A1F47"))
-                setPadding(dp(12), dp(8), dp(12), dp(8))
-                maxWidth = (resources.displayMetrics.widthPixels * 0.75f).toInt()
+                background =
+                    if (mine) shape("#5B3696", "#3B1F6B", 18)
+                    else shape("#1C1530", "#1C1530", 18, "#44E6C068")
+                setPadding(dp(14), dp(9), dp(14), dp(9))
+                maxWidth = (resources.displayMetrics.widthPixels * 0.78f).toInt()
             }
             list.addView(bubble, LinearLayout.LayoutParams(-2, -2).apply {
                 topMargin = dp(8)

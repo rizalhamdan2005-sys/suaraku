@@ -56,8 +56,9 @@ function online(req, res) {
     if (!name) return json(res, 400, { error: "Data kurang" });
     if (!account) return json(res, 503, { error: "Server akun belum siap" });
     try {
-      json(res, 200, await account.beat(name, msg.offline === true));
+      json(res, 200, await account.beat(name, msg.token, msg.offline === true));
     } catch (e) {
+      if (e.code === 401) return json(res, 401, { error: e.message });
       console.error("Status online gagal:", e.message);
       json(res, 500, { error: "Server bermasalah, coba lagi" });
     }
@@ -86,7 +87,8 @@ const server = http.createServer((req, res) => {
       const text = String(msg.text || "").trim().slice(0, 400);
       const sender = String(msg.sender || "").slice(0, 40);
       if (!text) return reply(400, "Pesan kosong");
-      if (!messaging) return reply(503, "Firebase belum siap");
+      if (!messaging || !account) return reply(503, "Firebase belum siap");
+      await account.allow(name, msg.token);
       if (Date.now() - lastChat < 500) return reply(429, "Terlalu cepat");
       lastChat = Date.now();
 
@@ -97,6 +99,7 @@ const server = http.createServer((req, res) => {
       });
       reply(200, "ok");
     } catch (e) {
+      if (e.code === 401) return reply(401, e.message);
       console.error("Chat gagal:", e.message);
       reply(500, "Gagal kirim");
     }

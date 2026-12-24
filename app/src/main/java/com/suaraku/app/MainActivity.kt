@@ -52,6 +52,11 @@ class MainActivity : Activity() {
         window.statusBarColor = Color.parseColor("#3B1670")
         window.navigationBarColor = Color.parseColor("#07060D")
         if (username.isEmpty()) showLogin() else showHome()
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 3)
+        }
         openInvite()
     }
 
@@ -244,7 +249,7 @@ class MainActivity : Activity() {
             item.textSize = 12f
             item.setPadding(0, 0, 0, 0)
             item.setOnClickListener { when (index) {
-                1 -> startActivity(Intent(this, ChatActivity::class.java))
+                1 -> startActivity(Intent(this, if (VoiceService.session?.active == true) ChatActivity::class.java else GrupActivity::class.java))
                 4 -> openVideo()
                 else -> openTab(index)
             }  }

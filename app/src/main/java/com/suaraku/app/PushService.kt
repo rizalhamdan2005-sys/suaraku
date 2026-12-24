@@ -10,14 +10,25 @@ import android.os.Build
 import com.google.firebase.messaging.FirebaseMessaging
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
 
-/** Berlangganan notifikasi untuk room favorit. */
+/** Berlangganan notifikasi untuk room favorit dan grup chat. */
 object Push {
     /** Harus sama persis dengan fungsi topic() di server.js. */
     private fun topic(room: String) =
         "room_" + room.trim().lowercase().take(40).replace(Regex("[^a-z0-9_-]"), "_")
 
+    fun joinGroup() {
+        try {
+            FirebaseMessaging.getInstance().subscribeToTopic("grup_global")
+        } catch (_: Exception) {
+        }
+    }
+
     fun sync(context: Context, rooms: Set<String>) {
+        joinGroup()
         try {
             val prefs = context.getSharedPreferences("suaraku", Context.MODE_PRIVATE)
             val old = prefs.getStringSet("topics", emptySet()) ?: emptySet()
@@ -33,40 +44,100 @@ object Push {
     }
 }
 
-/** Menerima pesan "teman masuk room" dari server lewat Firebase. */
+/** Penyimpanan chat grup di HP (200 pesan terakhir). */
+object ChatStore {
+    @Volatile var visible = false
+
+    private fun prefs(context: Context) =
+        context.getSharedPreferences("chatgrup", Context.MODE_PRIVATE)
+
+    @Synchronized
+    fun myId(context: Context): String {
+        val p = prefs(context)
+        return p.getString("id", null) ?: UUID.randomUUID().toString()
+            .also { p.edit().putString("id", it).apply() }
+    }
+
+    @Synchronized
+    fun all(context: Context): List<JSONObject> {
+        val array = JSONArray(prefs(context).getString("log", "[]"))
+        return List(array.length()) { array.getJSONObject(it) }
+    }
+
+    @Synchronized
+    fun add(context: Context, message: JSONObject) {
+        val last = (all(context) + message).takeLast(200)
+        prefs(context).edit().putString("log", JSONArray(last).toString()).apply()
+    }
+}
+
+/** Menerima chat grup dan ajakan mabar lewat Firebase. */
 class PushService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
+        if (message.data["kind"] == "chat") {
+            onChat(message.data)
+            return
+        }
         // sedang di room atau video call: tidak perlu diajak
         if (VoiceService.session?.active == true || VideoActivity.running) return
         val room = message.data["room"] ?: return
         val name = message.data["name"] ?: "Teman"
         val video = message.data["kind"] == "video"
+        val intent = Intent(this, MainActivity::class.java).putExtra("room", room)
+        show(
+            "ajakan", "Ajakan mabar", room.hashCode(), intent,
+            "🎮 $name lagi di room $room",
+            if (video) "Video call sudah mulai, ayo gabung!" else "Ayo mabar!"
+        )
+    }
 
+    private fun onChat(data: Map<String, String>) {
+        val name = data["name"] ?: "Teman"
+        val text = data["text"] ?: return
+        val sender = data["sender"] ?: ""
+        ChatStore.add(
+            this,
+            JSONObject()
+                .put("name", name)
+                .put("text", text)
+                .put("sender", sender)
+                .put("time", data["time"]?.toLongOrNull() ?: System.currentTimeMillis())
+        )
+        if (sender == ChatStore.myId(this) || ChatStore.visible) return
+        show(
+            "chat", "Chat grup", 1, Intent(this, ChatActivity::class.java),
+            "SuaraKu Grup", "$name: $text"
+        )
+    }
+
+    private fun show(
+        channel: String, channelName: String, id: Int, intent: Intent,
+        title: String, text: String
+    ) {
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val builder = if (Build.VERSION.SDK_INT >= 26) {
             manager.createNotificationChannel(
-                NotificationChannel("ajakan", "Ajakan mabar", NotificationManager.IMPORTANCE_HIGH)
+                NotificationChannel(channel, channelName, NotificationManager.IMPORTANCE_HIGH)
             )
-            Notification.Builder(this, "ajakan")
+            Notification.Builder(this, channel)
         } else {
             @Suppress("DEPRECATION")
             Notification.Builder(this)
                 .setDefaults(Notification.DEFAULT_ALL)
                 .setPriority(Notification.PRIORITY_HIGH)
         }
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         val open = PendingIntent.getActivity(
-            this, room.hashCode(),
-            Intent(this, MainActivity::class.java)
-                .putExtra("room", room)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            this, id, intent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         manager.notify(
-            "ajakan", room.hashCode(),
+            channel, id,
             builder
                 .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-                .setContentTitle("🎮 $name lagi di room $room")
-                .setContentText(if (video) "Video call sudah mulai, ayo gabung!" else "Ayo mabar!")
+                .setContentTitle(title)
+                .setContentText(text)
+                .setStyle(Notification.BigTextStyle().bigText(text))
                 .setContentIntent(open)
                 .setAutoCancel(true)
                 .build()

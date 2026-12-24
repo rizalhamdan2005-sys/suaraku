@@ -64,7 +64,7 @@ object Presence {
         val name = app.getSharedPreferences("suaraku", Context.MODE_PRIVATE).getString("name", "").orEmpty()
         val token = Account.token(app)
         if (name.isEmpty() || token.isEmpty()) return
-        val body = JSONObject().put("id", ChatStore.myId(app)).put("name", name).put("offline", offline).toString()
+        val body = JSONObject().put("id", ChatStore.myId(app)).put("name", name).put("token", token).put("offline", offline).toString()
         queue.execute {
             try {
                 val c = URL("https://suaraku-beta.vercel.app/online").openConnection() as HttpURLConnection

@@ -399,11 +399,13 @@ class GrupActivity : Activity() {
         if (value.isEmpty()) return
         val body = JSONObject()
             .put("name", myName())
+            .put("token", Account.token(this))
             .put("text", value)
             .put("sender", ChatStore.myId(this))
             .toString()
         send.isEnabled = false
         Thread {
+            var code = 0
             val ok = try {
                 val c = URL("https://suaraku-beta.vercel.app/chat").openConnection() as HttpURLConnection
                 c.requestMethod = "POST"
@@ -412,14 +414,18 @@ class GrupActivity : Activity() {
                 c.doOutput = true
                 c.setRequestProperty("Content-Type", "application/json")
                 c.outputStream.use { it.write(body.toByteArray()) }
-                c.responseCode == 200
+                code = c.responseCode
+                code == 200
             } catch (_: Exception) {
                 false
             }
             main.post {
                 send.isEnabled = true
                 if (ok) input.setText("")
-                else Toast.makeText(this, "Gagal kirim, coba lagi", Toast.LENGTH_SHORT).show()
+                else {
+                    val pesan = if (code == 401) "Sesi habis, keluar akun lalu masuk lagi" else "Gagal kirim, coba lagi"
+                    Toast.makeText(this, pesan, Toast.LENGTH_SHORT).show()
+                }
             }
         }.start()
     }

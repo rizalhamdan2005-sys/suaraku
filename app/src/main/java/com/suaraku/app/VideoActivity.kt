@@ -174,7 +174,10 @@ class VideoActivity : Activity() {
                 PeerConnectionFactory.InitializationOptions.builder(applicationContext)
                     .createInitializationOptions()
             )
-            val device = JavaAudioDeviceModule.builder(applicationContext).createAudioDeviceModule()
+            val device = JavaAudioDeviceModule.builder(applicationContext)
+                .setUseHardwareAcousticEchoCanceler(false)
+                .setUseHardwareNoiseSuppressor(false)
+                .createAudioDeviceModule()
             adm = device
             val f = PeerConnectionFactory.builder()
                 .setAudioDeviceModule(device)
@@ -183,7 +186,10 @@ class VideoActivity : Activity() {
                 .createPeerConnectionFactory()
             factory = f
 
-            audioSource = f.createAudioSource(MediaConstraints())
+            val suara = MediaConstraints()
+            listOf("googEchoCancellation", "googNoiseSuppression", "googAutoGainControl", "googHighpassFilter")
+                .forEach { suara.mandatory.add(MediaConstraints.KeyValuePair(it, "true")) }
+            audioSource = f.createAudioSource(suara)
             audioTrack = f.createAudioTrack("mic0", audioSource)
 
             val cameras = Camera2Enumerator(this)

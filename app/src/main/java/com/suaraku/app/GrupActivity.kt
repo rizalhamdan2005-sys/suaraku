@@ -107,6 +107,10 @@ class GrupActivity : Activity() {
         }
         names.addView(online)
         header.addView(names, LinearLayout.LayoutParams(0, -2, 1f))
+        header.addView(NeonButton(this).apply {
+            contentDescription = "Anggota grup"
+            setOnClickListener { showMembers() }
+        }, LinearLayout.LayoutParams(dp(92), dp(40)).apply { marginEnd = dp(8) })
         header.addView(label("⏱", 18f, "#E6C068").apply {
             gravity = Gravity.CENTER
             background = shape("#1C1530", "#1C1530", 20, "#66E6C068")
@@ -177,22 +181,70 @@ class GrupActivity : Activity() {
         val names = Presence.members.filter { it.online && !it.me }.map { it.name }
         online.text = when {
             !Presence.available -> "Lounge para player"
-            names.isEmpty() -> "Belum ada teman online  ›"
-            else -> names.joinToString(", ") + " • online  ›"
+            names.isEmpty() -> "Belum ada teman online"
+            else -> {
+                // kalau yang online lebih dari satu, namanya bergantian tiap 3 detik
+                val name = names[((System.currentTimeMillis() / 3000) % names.size).toInt()]
+                SpannableStringBuilder("●  $name online").apply {
+                    setSpan(ForegroundColorSpan(Color.parseColor("#3DCB85")), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+            }
         }
         online.maxLines = 1
         online.ellipsize = TextUtils.TruncateAt.END
     }
 
     private fun showMembers() {
-        val lines = Presence.members
-            .sortedByDescending { it.online }
-            .map { (if (it.online) "🟢 " else "⚪ ") + it.name + (if (it.me) " (kamu)" else "") }
-        AlertDialog.Builder(this, R.style.RedDialog)
-            .setTitle("Anggota grup")
-            .setMessage(if (lines.isEmpty()) "Daftar anggota belum tersedia." else lines.joinToString("\n"))
-            .setPositiveButton("Tutup", null)
-            .show()
+        val members = Presence.members.sortedByDescending { it.online }
+        val dialog = android.app.Dialog(this)
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = shape("#241845", "#0E0A1B", 28, "#88E6C068")
+            setPadding(dp(18), dp(20), dp(18), dp(18))
+        }
+        box.addView(label("✦ Anggota Squad", 20f, "#E6C068").apply {
+            setTypeface(Typeface.SERIF, Typeface.BOLD)
+        })
+        box.addView(label("${members.count { it.online }} online dari ${members.size}", 12f, "#8F86A8"))
+
+        val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        for (m in members) {
+            val row = LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                background = shape("#1C1530", "#1C1530", 18)
+                setPadding(dp(10), dp(8), dp(12), dp(8))
+                alpha = if (m.online) 1f else 0.55f
+            }
+            row.addView(label(m.name.take(1).uppercase(), 16f, "#1A1029").apply {
+                gravity = Gravity.CENTER
+                setTypeface(typeface, Typeface.BOLD)
+                background = shape("#C9962E", "#FFE9A3", 20)
+            }, LinearLayout.LayoutParams(dp(40), dp(40)))
+            row.addView(
+                label(m.name + if (m.me) " (kamu)" else "", 15f, "#FFFFFF"),
+                LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(12) }
+            )
+            row.addView(label(if (m.online) "● online" else "offline", 12f, if (m.online) "#3DCB85" else "#8F86A8"))
+            rows.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        }
+        if (members.isEmpty()) rows.addView(label("Daftar anggota belum tersedia.", 14f, "#B7AFCB"))
+        // daftar panjang bisa digulir, tombol Tutup tetap terlihat
+        val height = if (members.size > 5) dp(320) else -2
+        box.addView(ScrollView(this).apply { addView(rows) },
+            LinearLayout.LayoutParams(-1, height).apply { topMargin = dp(8) })
+
+        box.addView(label("Tutup", 15f, "#1A1029").apply {
+            gravity = Gravity.CENTER
+            setTypeface(typeface, Typeface.BOLD)
+            background = shape("#C9962E", "#FFE9A3", 22)
+            setOnClickListener { dialog.dismiss() }
+        }, LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(16) })
+
+        dialog.setContentView(box)
+        dialog.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+        dialog.show()
+        dialog.window?.setLayout((resources.displayMetrics.widthPixels * 0.88f).toInt(), -2)
     }
 
     // ---------------------------------------------------------------- pesan sementara
@@ -324,5 +376,46 @@ class GrupActivity : Activity() {
                 else Toast.makeText(this, "Gagal kirim, coba lagi", Toast.LENGTH_SHORT).show()
             }
         }.start()
+    }
+}
+
+/** Tombol "Anggota" dengan garis neon yang berputar. */
+private class NeonButton(context: android.content.Context) : View(context) {
+    private val d = resources.displayMetrics.density
+    private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    private val rect = android.graphics.RectF()
+    private val turn = android.graphics.Matrix()
+    private val colors = intArrayOf(
+        Color.parseColor("#22E4FF"), Color.parseColor("#A56BFF"),
+        Color.parseColor("#FFE9A3"), Color.parseColor("#22E4FF")
+    )
+
+    override fun onDraw(canvas: android.graphics.Canvas) {
+        val edge = 2 * d
+        rect.set(edge, edge, width - edge, height - edge)
+        val r = rect.height() / 2
+
+        paint.shader = null
+        paint.style = android.graphics.Paint.Style.FILL
+        paint.color = Color.parseColor("#1C1530")
+        canvas.drawRoundRect(rect, r, r, paint)
+
+        val angle = (android.os.SystemClock.uptimeMillis() % 2000) * 360f / 2000
+        turn.setRotate(angle, width / 2f, height / 2f)
+        paint.shader = android.graphics.SweepGradient(width / 2f, height / 2f, colors, null)
+            .apply { setLocalMatrix(turn) }
+        paint.style = android.graphics.Paint.Style.STROKE
+        paint.strokeWidth = edge
+        canvas.drawRoundRect(rect, r, r, paint)
+
+        paint.shader = null
+        paint.style = android.graphics.Paint.Style.FILL
+        paint.color = Color.WHITE
+        paint.textSize = 13 * d
+        paint.textAlign = android.graphics.Paint.Align.CENTER
+        paint.isFakeBoldText = true
+        canvas.drawText("Anggota", width / 2f, height / 2f - (paint.ascent() + paint.descent()) / 2, paint)
+
+        postInvalidateOnAnimation()
     }
 }

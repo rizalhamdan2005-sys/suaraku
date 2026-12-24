@@ -2,6 +2,7 @@ package com.suaraku.app
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.content.pm.PackageManager
@@ -44,6 +45,7 @@ class MainActivity : Activity() {
     private var pages = listOf<View>()
     private var navButtons = listOf<Button>()
     private var currentTab = 0
+    private lateinit var gameList: LinearLayout
 
     private val prefs by lazy { getSharedPreferences("suaraku", MODE_PRIVATE) }
     private val username get() = prefs.getString("name", "") ?: ""
@@ -82,6 +84,7 @@ class MainActivity : Activity() {
         VoiceService.chatVisible = false
         if (bubbleOn()) VoiceService.session?.let { if (it.active) it.setBubble(true) }
         render()
+        renderGames() // ikon diperbarui setelah game dipasang dari Play Store
         Updater.check(this)
         Push.sync(this, favorites())
     }
@@ -240,7 +243,17 @@ class MainActivity : Activity() {
         account.addView(text("👑 $username", 22f, "#FFE9A3"), 0)
         account.addView(bubbleButton, 1, params(14))
         root.addView(account, params(0, -2))
-        pages = listOf(home, View(this), favorite, account)
+        val games = card()
+        games.addView(text("🕹️ GAME", 20f, "#FFE9A3"))
+        gameList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        games.addView(gameList, params(4, -2))
+        val add = goldButton("+ Tambah game")
+        add.setOnClickListener { pickGame() }
+        games.addView(add, params(14))
+        games.addView(text("Tahan lama game tambahan untuk menghapus", 12f, "#7D7396"), params(8, -2))
+        root.addView(games, params(0, -2))
+        renderGames()
+        pages = listOf(home, View(this), favorite, account, View(this), games)
         showWithNav(root)
     }
 
@@ -250,9 +263,11 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.parseColor("#07060D"))
             setPadding(dp(4), dp(6), dp(4), dp(6))
         }
-        navButtons = listOf("🎮\nVoice Game", "💬\nChat", "⭐\nFavorit", "👤\nProfil", "📹\nVideo").mapIndexed { index, label ->
+        navButtons = listOf("🎮\nVoice Game", "💬\nChat", "⭐\nFavorit", "👤\nProfil", "📹\nVideo", "🕹️\nGame").mapIndexed { index, label ->
             val item = purpleButton(label)
-            item.textSize = 12f
+            item.textSize = 11f
+            item.minWidth = 0
+            item.minimumWidth = 0
             item.setPadding(0, 0, 0, 0)
             item.setOnClickListener { when (index) {
                 1 -> startActivity(Intent(this, if (VoiceService.session?.active == true) ChatActivity::class.java else GrupActivity::class.java))
@@ -298,6 +313,82 @@ class MainActivity : Activity() {
                     .putExtra("name", displayName())
             )
         }
+    }
+
+    // ---------------------------------------------------------------- game
+
+    private val defaultGames = listOf(
+        "Mobile Legends" to listOf("com.mobile.legends"),
+        "Free Fire" to listOf("com.dts.freefireth", "com.dts.freefiremax"),
+        "PUBG Mobile" to listOf("com.tencent.ig")
+    )
+
+    private fun addedGames(): Set<String> = prefs.getStringSet("games", emptySet()) ?: emptySet()
+
+    private fun saveGames(packages: Set<String>) {
+        prefs.edit().putStringSet("games", HashSet(packages)).apply()
+        renderGames()
+    }
+
+    private fun renderGames() {
+        if (!::gameList.isInitialized) return
+        gameList.removeAllViews()
+        for ((label, packages) in defaultGames) {
+            val installed = packages.firstOrNull { packageManager.getLaunchIntentForPackage(it) != null }
+            gameList.addView(gameButton(label, installed ?: packages.first()), params(10, 64))
+        }
+        val defaults = defaultGames.flatMap { it.second }.toSet()
+        for (pkg in (addedGames() - defaults).sorted()) {
+            val label = try {
+                packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
+            } catch (_: PackageManager.NameNotFoundException) {
+                continue // sudah dihapus dari HP
+            }
+            val item = gameButton(label, pkg)
+            item.setOnLongClickListener {
+                saveGames(addedGames() - pkg)
+                true
+            }
+            gameList.addView(item, params(10, 64))
+        }
+    }
+
+    private fun gameButton(label: String, pkg: String): Button {
+        val item = purpleButton(label)
+        val icon = try {
+            packageManager.getApplicationIcon(pkg)
+        } catch (_: PackageManager.NameNotFoundException) {
+            getDrawable(android.R.drawable.ic_media_play)!!
+        }
+        icon.setBounds(0, 0, dp(40), dp(40))
+        item.setCompoundDrawables(icon, null, null, null)
+        item.setPadding(dp(16), 0, dp(16), 0)
+        item.setOnClickListener { openGame(pkg) }
+        return item
+    }
+
+    private fun openGame(pkg: String) {
+        try {
+            val launch = packageManager.getLaunchIntentForPackage(pkg)
+                ?: Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=$pkg"))
+            startActivity(launch)
+        } catch (_: Exception) {
+            toast("Game tidak bisa dibuka")
+        }
+    }
+
+    /** Pilih aplikasi apa saja yang terpasang untuk ditambahkan ke daftar. */
+    private fun pickGame() {
+        val query = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = packageManager.queryIntentActivities(query, 0)
+            .map { it.loadLabel(packageManager).toString() to it.activityInfo.packageName }
+            .filter { it.second != packageName }
+            .distinctBy { it.second }
+            .sortedBy { it.first.lowercase() }
+        AlertDialog.Builder(this)
+            .setTitle("Pilih game")
+            .setItems(apps.map { it.first }.toTypedArray()) { _, i -> saveGames(addedGames() + apps[i].second) }
+            .show()
     }
 
     private fun favorites(): Set<String> = prefs.getStringSet("favorites", emptySet()) ?: emptySet()

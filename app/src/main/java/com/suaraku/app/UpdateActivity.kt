@@ -1,10 +1,8 @@
 package com.suaraku.app
 
-import android.animation.ValueAnimator
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
-import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -12,6 +10,7 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
@@ -24,10 +23,11 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
-import android.view.animation.LinearInterpolator
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.VideoView
 import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.max
@@ -42,10 +42,11 @@ class UpdateActivity : Activity() {
     private val main = Handler(Looper.getMainLooper())
     private lateinit var status: TextView
     private lateinit var action: Button
-    private lateinit var art: Art
+    private lateinit var bar: Bar
+    private lateinit var video: VideoView
+    private val music = UpdateMusic()
     // pasang otomatis cukup sekali; kalau dibatalkan, pakai tombol
     private var autoInstalled = false
-    private val music = UpdateMusic()
 
     private val tick = object : Runnable {
         override fun run() {
@@ -56,7 +57,7 @@ class UpdateActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = Color.parseColor("#3B1670")
+        window.statusBarColor = Color.parseColor("#4A1E8C")
         window.navigationBarColor = Color.parseColor("#07060D")
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
@@ -69,7 +70,14 @@ class UpdateActivity : Activity() {
             setTextColor(Color.parseColor(color))
         }
 
-        art = Art(this)
+        bar = Bar(this)
+        video = VideoView(this).apply {
+            // video tanpa suara: jangan hentikan musik dari aplikasi lain
+            if (Build.VERSION.SDK_INT >= 26) setAudioFocusRequest(AudioManager.AUDIOFOCUS_NONE)
+            setVideoURI(Uri.parse("android.resource://$packageName/${R.raw.update_video}"))
+            setOnPreparedListener { it.isLooping = true }
+            setOnErrorListener { _, _, _ -> true }
+        }
         status = label("", 15f, "#BFB3D9")
         action = Button(this).apply {
             isAllCaps = false
@@ -82,18 +90,27 @@ class UpdateActivity : Activity() {
             setOnClickListener { onAction() }
         }
 
-        setContentView(LinearLayout(this).apply {
+        val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(dp(28), dp(28), dp(28), dp(28))
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(Color.parseColor("#3B1670"), Color.parseColor("#150C2E"), Color.parseColor("#07060D"))
-            )
-            addView(art, LinearLayout.LayoutParams(-1, dp(300)))
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(28), 0, dp(28), 0)
+            addView(bar, LinearLayout.LayoutParams(-1, dp(12)).apply { bottomMargin = dp(16) })
             addView(label("VOICE GLOBAL", 26f, "#FFE9A3"), LinearLayout.LayoutParams(-1, -2))
             addView(status, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
             addView(action, LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(24) })
+        }
+        // video 540x1200 (kucing + latar) dibuat memenuhi layar, kelebihannya terpotong
+        val screen = resources.displayMetrics
+        val scale = maxOf(screen.widthPixels / 540f, screen.heightPixels / 1200f)
+
+        setContentView(FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#1B0E3E"))
+            addView(video, FrameLayout.LayoutParams((540 * scale).toInt(), (1200 * scale).toInt(), Gravity.CENTER))
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(View(context), LinearLayout.LayoutParams(-1, 0, 65f))
+                addView(content, LinearLayout.LayoutParams(-1, 0, 35f))
+            }, FrameLayout.LayoutParams(-1, -1))
         })
         Updater.download(this)
     }
@@ -107,11 +124,13 @@ class UpdateActivity : Activity() {
         }
         Updater.download(this)
         main.post(tick)
+        video.start()
         music.start()
     }
 
     override fun onPause() {
         main.removeCallbacks(tick)
+        video.pause()
         music.stop()
         super.onPause()
     }
@@ -122,7 +141,7 @@ class UpdateActivity : Activity() {
     }
 
     private fun render() {
-        art.percent = Updater.percent
+        bar.percent = Updater.percent
         if (Updater.state == Updater.State.READY && !autoInstalled &&
             (Build.VERSION.SDK_INT < 26 || packageManager.canRequestPackageInstalls())
         ) {
@@ -155,94 +174,30 @@ class UpdateActivity : Activity() {
         Updater.install(this)
     }
 
-    /** Kucing joget, not musik melayang, dan bar progres. */
-    private class Art(context: Context) : View(context) {
+    /** Bar progres. */
+    private class Bar(context: Context) : View(context) {
         var percent = 0
-        private var time = 0f
-        private val d = resources.displayMetrics.density
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        private val rect = RectF()
-        private val cat = BitmapFactory.decodeResource(
-            resources, R.drawable.update_cat, BitmapFactory.Options().apply { inScaled = false }
-        )
-        private val animator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 1000
-            repeatCount = ValueAnimator.INFINITE
-            interpolator = LinearInterpolator()
-            var last = 0L
-            addUpdateListener {
-                val now = System.nanoTime()
-                if (last != 0L) time += (now - last) / 1_000_000_000f
-                last = now
+            set(value) {
+                field = value
                 invalidate()
             }
-        }
-
-        override fun onAttachedToWindow() {
-            super.onAttachedToWindow()
-            animator.start()
-        }
-
-        override fun onDetachedFromWindow() {
-            animator.cancel()
-            super.onDetachedFromWindow()
-        }
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val rect = RectF()
 
         override fun onDraw(canvas: Canvas) {
-            val cx = width / 2f
-            val beat = 60f / 132f
-            val phase = (time / beat) % 1f
-            val hop = sin(PI.toFloat() * phase)
-            val sway = sin(PI.toFloat() * time / beat)
-            val squash = max(0f, 1f - hop * 3f) * 0.07f
-
-            // bayangan
-            paint.style = Paint.Style.FILL
-            paint.color = Color.parseColor("#99000000")
-            rect.set(cx - (70 - hop * 14) * d, 246 * d, cx + (70 - hop * 14) * d, 262 * d)
-            canvas.drawOval(rect, paint)
-
-            // kucing: lompat, goyang, dan gepeng saat mendarat
-            val tall = 222 * d * (1f - squash)
-            val wide = 222 * d * cat.width / cat.height * (1f + squash)
-            val x = cx + 7 * d * sway
-            val bottom = (252 - hop * 22) * d
-            paint.color = Color.WHITE
-            canvas.save()
-            canvas.rotate(-9f * sway, x, bottom - tall / 2)
-            rect.set(x - wide / 2, bottom - tall, x + wide / 2, bottom)
-            canvas.drawBitmap(cat, null, rect, paint)
-            canvas.restore()
-
-            // not musik melayang
-            paint.textSize = 28 * d
-            paint.textAlign = Paint.Align.CENTER
-            val colors = arrayOf("#FFE9A3", "#00E5FF", "#ED93B1")
-            for (i in 0 until 6) {
-                val p = (time / 3f + i / 6f) % 1f
-                paint.color = Color.parseColor(colors[i % 3])
-                paint.alpha = ((1f - p) * 255).toInt()
-                val side = if (i % 2 == 0) 0.11f else 0.89f
-                canvas.drawText(
-                    if (i % 3 == 0) "♫" else "♪",
-                    width * side + 10 * d * sin(p * 9f + i), (250 - p * 220) * d, paint
-                )
-            }
-            paint.alpha = 255
-
-            val top = 270 * d
-            rect.set(0f, top, width.toFloat(), top + 12 * d)
+            val r = height / 2f
+            rect.set(0f, 0f, width.toFloat(), height.toFloat())
+            paint.shader = null
             paint.color = Color.parseColor("#3A2B5C")
-            canvas.drawRoundRect(rect, 6 * d, 6 * d, paint)
+            canvas.drawRoundRect(rect, r, r, paint)
             val w = width * min(percent, 100) / 100f
             if (w > 0) {
                 paint.shader = LinearGradient(
                     0f, 0f, width.toFloat(), 0f,
                     Color.parseColor("#B8862B"), Color.parseColor("#FFF1B8"), Shader.TileMode.CLAMP
                 )
-                rect.set(0f, top, w, top + 12 * d)
-                canvas.drawRoundRect(rect, 6 * d, 6 * d, paint)
-                paint.shader = null
+                rect.set(0f, 0f, w, height.toFloat())
+                canvas.drawRoundRect(rect, r, r, paint)
             }
         }
     }

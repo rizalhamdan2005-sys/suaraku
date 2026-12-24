@@ -1,20 +1,53 @@
-// Server sinyal SuaraKu: hanya meneruskan pesan antar peserta. Suara TIDAK lewat sini.
+// Server sinyal SuaraKu: meneruskan pesan antar peserta. Suara TIDAK lewat sini.
 const http = require("http");
 const { WebSocketServer } = require("ws");
 
 const PORT = process.env.PORT || 8080;
 const MAX_PER_ROOM = 5;
+let lastChat = 0;
 
 const server = http.createServer((req, res) => {
-  res.writeHead(200, { "Content-Type": "text/plain" });
-  res.end("SuaraKu server aktif\n");
+  const reply = (code, text) => {
+    res.writeHead(code, { "Content-Type": "text/plain" });
+    res.end(text + "\n");
+  };
+
+  if (req.method !== "POST" || req.url !== "/chat") return reply(200, "SuaraKu server aktif, chat v1");
+
+  let body = "";
+  req.on("data", (chunk) => {
+    body += chunk;
+    if (body.length > 4000) req.destroy();
+  });
+  req.on("end", async () => {
+    try {
+      const msg = JSON.parse(body);
+      const name = String(msg.name || "Tamu").trim().slice(0, 20) || "Tamu";
+      const text = String(msg.text || "").trim().slice(0, 400);
+      const sender = String(msg.sender || "").slice(0, 40);
+      if (!text) return reply(400, "Pesan kosong");
+      if (!messaging) return reply(503, "Firebase belum siap");
+      if (Date.now() - lastChat < 500) return reply(429, "Terlalu cepat");
+      lastChat = Date.now();
+
+      await messaging.send({
+        topic: "grup_global",
+        data: { kind: "chat", name, text, sender, time: String(Date.now()) },
+        android: { priority: "high", ttl: 2419200000 },
+      });
+      reply(200, "ok");
+    } catch (e) {
+      console.error("Chat gagal:", e.message);
+      reply(500, "Gagal kirim");
+    }
+  });
 });
 
 const wss = new WebSocketServer({ server });
 const rooms = new Map(); // kode room -> Map(id -> { ws, name })
 let counter = 0;
 
-// ---- notifikasi "teman masuk room" lewat Firebase ----
+// ---- notifikasi lewat Firebase ----
 let messaging = null;
 try {
   const { initializeApp, cert } = require("firebase-admin/app");

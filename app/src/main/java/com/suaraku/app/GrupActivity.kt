@@ -38,6 +38,7 @@ class GrupActivity : Activity() {
     private lateinit var input: EditText
     private lateinit var send: TextView
     private var shown = ""
+    private lateinit var notice: TextView
 
     private val day = 24L * 60 * 60 * 1000
     private val timerNames = arrayOf("Mati", "24 jam", "7 hari", "90 hari")
@@ -108,6 +109,14 @@ class GrupActivity : Activity() {
         root.addView(header)
         root.addView(View(this).apply { setBackgroundColor(Color.parseColor("#33E6C068")) },
             LinearLayout.LayoutParams(-1, dp(1)))
+
+        notice = label("", 12f, "#D9CFF0").apply {
+            gravity = Gravity.CENTER
+            background = shape("#1C1530", "#1C1530", 14, "#44E6C068")
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            setOnClickListener { chooseTimer() }
+        }
+        root.addView(notice, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(24), dp(8), dp(24), 0) })
 
         list = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -180,9 +189,27 @@ class GrupActivity : Activity() {
                     .putLong("timer", timerValues[index])
                     .putLong("timerSejak", System.currentTimeMillis())
                     .apply()
+                updateNotice()
                 dialog.dismiss()
             }
             .show()
+    }
+
+    /** Tulisan info di atas chat, mengikuti pilihan timer di HP ini. */
+    private fun updateNotice() {
+        val index = timerValues.indexOf(prefs().getLong("timer", 0L))
+        if (index <= 0) {
+            notice.visibility = View.GONE
+            return
+        }
+        val text = SpannableStringBuilder(
+            "⏱ Pesan sementara aktif. Pesan baru akan hilang dari HP ini setelah ${timerNames[index]}. "
+        )
+        val start = text.length
+        text.append("Ubah timer")
+        text.setSpan(ForegroundColorSpan(Color.parseColor("#E6C068")), start, text.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        notice.text = text
+        notice.visibility = View.VISIBLE
     }
 
     private fun cleanUp(): List<JSONObject> = synchronized(ChatStore) {
@@ -207,6 +234,7 @@ class GrupActivity : Activity() {
     // ---------------------------------------------------------------- chat
 
     private fun render() {
+        updateNotice()
         val chat = cleanUp()
         val stamp = "${chat.size}-${chat.lastOrNull()?.optLong("time")}"
         if (stamp == shown) return

@@ -28,7 +28,26 @@ object Updater {
     private var url = ""
     private var version = 0
 
+    /** Hapus APK update yang sudah terpasang dan foto/VN chat yang lebih dari 3 hari. */
+    private fun cleanCache(context: Context) {
+        try {
+            @Suppress("DEPRECATION")
+            val current = context.packageManager.getPackageInfo(context.packageName, 0).versionCode
+            context.cacheDir.listFiles()?.forEach {
+                val v = Regex("update-(\\d+)\\.(apk|part)").matchEntire(it.name)
+                    ?.groupValues?.get(1)?.toIntOrNull()
+                if (v != null && v <= current) it.delete()
+            }
+            val limit = System.currentTimeMillis() - 3 * 24 * 60 * 60 * 1000L
+            File(context.cacheDir, "chat").listFiles()?.forEach {
+                if (it.lastModified() < limit) it.delete()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     fun check(activity: Activity) {
+        cleanCache(activity)
         // jangan memotong obrolan atau video call yang sedang jalan
         if (checking || VideoActivity.running || VoiceService.session?.active == true) return
         checking = true

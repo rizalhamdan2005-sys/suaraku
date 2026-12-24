@@ -255,10 +255,16 @@ class VoiceSession(
                 PeerConnectionFactory.InitializationOptions.builder(appContext)
                     .createInitializationOptions()
             )
-            adm = JavaAudioDeviceModule.builder(appContext).createAudioDeviceModule()
+            adm = JavaAudioDeviceModule.builder(appContext)
+                .setUseHardwareAcousticEchoCanceler(false)
+                .setUseHardwareNoiseSuppressor(false)
+                .createAudioDeviceModule()
             val f = PeerConnectionFactory.builder().setAudioDeviceModule(adm).createPeerConnectionFactory()
             factory = f
-            audioSource = f.createAudioSource(MediaConstraints())
+            val suara = MediaConstraints()
+            listOf("googEchoCancellation", "googNoiseSuppression", "googAutoGainControl", "googHighpassFilter")
+                .forEach { suara.mandatory.add(MediaConstraints.KeyValuePair(it, "true")) }
+            audioSource = f.createAudioSource(suara)
             audioTrack = f.createAudioTrack("mic0", audioSource).also { it.setEnabled(true) }
         } catch (e: Throwable) {
             fail("Gagal menyiapkan audio: ${e.message}")

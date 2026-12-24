@@ -5,7 +5,7 @@ const sha = (v) => crypto.createHash("sha256").update(v).digest("hex");
 const scrypt = (password, salt) => crypto.scryptSync(password, salt, 32).toString("hex");
 const keyOf = (name) => "u_" + encodeURIComponent(name.toLowerCase());
 // Hanya akun ini yang boleh menghapus anggota.
-const DEV = "ryychi";
+const DEV = "developer ryychi";
 const ONLINE_MS = 40000;
 
 const cleanName = (v) => String(v || "").trim().slice(0, 20);

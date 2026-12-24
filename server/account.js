@@ -42,12 +42,32 @@ module.exports = function accounts(db) {
     return names;
   }
 
-  async function beat(name, offline) {
+  // token yang sudah dicek diingat 1 menit, supaya kuota baca Firestore hemat
+  const checked = new Map(); // key + hash token -> berlaku sampai
+
+  async function verify(name, token) {
+    const hash = sha(String(token || ""));
+    const id = keyOf(name) + "|" + hash;
+    if ((checked.get(id) || 0) > Date.now()) return;
+    const doc = await col().doc(keyOf(name)).get();
+    if (!doc.exists || !(doc.data().tokens || []).includes(hash)) throw new Fail(401, "Silakan masuk lagi");
+    checked.set(id, Date.now() + 60000);
+  }
+
+  // anggota yang dihapus tidak boleh kirim chat, walau tokennya masih diingat
+  async function allow(name, token) {
+    const { hidden = {} } = (await state().get()).data() || {};
+    if (hidden[keyOf(name)]) throw new Fail(401, "Silakan masuk lagi");
+    await verify(name, token);
+  }
+
+  async function beat(name, token, offline) {
     const me = keyOf(name);
     const doc = await state().get();
     const { seen = {}, hidden = {} } = doc.data() || {};
     const kicked = !!hidden[me];
     if (!kicked) {
+      await verify(name, token);
       seen[me] = { name, time: offline ? 0 : Date.now() };
       await mark({ seen: { [me]: seen[me] } });
     }
@@ -174,9 +194,10 @@ module.exports = function accounts(db) {
   async function handle(msg) {
     const action = Object.hasOwn(actions, msg.action) ? actions[msg.action] : null;
     const name = cleanName(msg.name);
+    checked.clear(); // keluar, ganti nama, atau hapus anggota bisa mencabut token
     if (!action || !name) throw new Fail(400, "Data kurang");
     return action({ ...msg, name, newName: cleanName(msg.newName), target: cleanName(msg.target), password: String(msg.password || "").slice(0, 100) });
   }
 
-  return { handle, beat };
+  return { handle, beat, allow };
 };

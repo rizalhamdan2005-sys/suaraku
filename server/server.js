@@ -6,35 +6,63 @@ const PORT = process.env.PORT || 8080;
 const MAX_PER_ROOM = 5;
 let lastChat = 0;
 
-// ---- status online (disimpan di memori, kosong lagi kalau server restart) ----
-const seen = new Map(); // id HP -> { name, time }
+// ---- akun dan status online ----
+const seen = new Map(); // key nama -> { name, time }
+let account = null; // null kalau Firebase belum siap
 
-function online(req, res) {
+function readJson(req, limit, done) {
   let body = "";
   req.on("data", (chunk) => {
     body += chunk;
-    if (body.length > 500) req.destroy();
+    if (body.length > limit) req.destroy();
   });
   req.on("end", () => {
+    let msg = null;
     try {
-      const msg = JSON.parse(body);
-      const id = String(msg.id || "").slice(0, 40);
-      const name = String(msg.name || "").trim().slice(0, 20);
-      if (!id || !name) throw new Error("data kurang");
-      seen.delete(id);
-      seen.set(id, { name, time: Date.now() });
-      if (seen.size > 200) seen.delete(seen.keys().next().value);
-      const members = [...seen].map(([other, m]) => ({
-        name: m.name,
-        online: Date.now() - m.time < 40000,
-        me: other === id,
-      }));
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ members }));
-    } catch {
-      res.writeHead(400);
-      res.end();
+      msg = JSON.parse(body);
+    } catch {}
+    done(msg && typeof msg === "object" ? msg : {});
+  });
+}
+
+function json(res, code, obj) {
+  res.writeHead(code, { "Content-Type": "application/json" });
+  res.end(JSON.stringify(obj));
+}
+
+function accountRequest(req, res) {
+  readJson(req, 20000, async (msg) => {
+    if (!account) return json(res, 503, { error: "Server akun belum siap" });
+    try {
+      json(res, 200, await account.handle(msg));
+    } catch (e) {
+      // kode error dari Firestore berupa angka kecil, bukan status HTTP
+      if (e.code >= 400 && e.code < 600) return json(res, e.code, { error: e.message });
+      console.error("Akun gagal:", e.message);
+      json(res, 500, { error: "Server bermasalah, coba lagi" });
     }
+  });
+}
+
+function online(req, res) {
+  readJson(req, 500, async (msg) => {
+    const name = String(msg.name || "").trim().slice(0, 20);
+    if (!name) return json(res, 400, { error: "Data kurang" });
+    const me = "u_" + encodeURIComponent(name.toLowerCase());
+    seen.delete(me);
+    seen.set(me, { name, time: Date.now() });
+    if (seen.size > 200) seen.delete(seen.keys().next().value);
+
+    const all = new Map();
+    try {
+      if (account) for (const [key, n] of await account.members()) all.set(key, { name: n, time: 0 });
+    } catch (e) {
+      console.error("Daftar anggota gagal:", e.message);
+    }
+    for (const [key, m] of seen) all.set(key, m);
+    json(res, 200, {
+      members: [...all].map(([key, m]) => ({ name: m.name, online: Date.now() - m.time < 40000, me: key === me })),
+    });
   });
 }
 
@@ -45,6 +73,7 @@ const server = http.createServer((req, res) => {
   };
 
   if (req.method === "POST" && req.url === "/online") return online(req, res);
+  if (req.method === "POST" && req.url === "/account") return accountRequest(req, res);
   if (req.method !== "POST" || req.url !== "/chat") return reply(200, "SuaraKu server aktif, chat v1");
 
   let body = "";
@@ -89,6 +118,8 @@ try {
   if (key) {
     initializeApp({ credential: cert(JSON.parse(key)) });
     messaging = getMessaging();
+    const { getFirestore } = require("firebase-admin/firestore");
+    account = require("./account")(getFirestore());
   } else {
     console.log("FIREBASE_SERVICE_ACCOUNT belum diisi, notifikasi mati");
   }

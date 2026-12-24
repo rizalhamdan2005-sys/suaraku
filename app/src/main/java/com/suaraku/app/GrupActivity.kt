@@ -38,6 +38,8 @@ class GrupActivity : Activity() {
     private lateinit var input: EditText
     private lateinit var send: TextView
     private var shown = ""
+    private lateinit var banner: TextView
+    private var bannerTimer = -1L
 
     private val day = 24L * 60 * 60 * 1000
     private val timerNames = arrayOf("Mati", "24 jam", "7 hari", "90 hari")
@@ -115,6 +117,14 @@ class GrupActivity : Activity() {
         }
         scroll = ScrollView(this).apply { addView(list) }
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        banner = label("", 12f, "#B7AFCB").apply {
+            gravity = Gravity.CENTER
+            background = shape("#1C1530", "#1C1530", 14, "#44E6C068")
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            setOnClickListener { chooseTimer() }
+        }
+        root.addView(banner, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(24), dp(4), dp(24), dp(2)) })
 
         val bar = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
@@ -206,7 +216,25 @@ class GrupActivity : Activity() {
 
     // ---------------------------------------------------------------- chat
 
+    /** Info pesan sementara, mengikuti pilihan di HP ini. */
+    private fun updateBanner() {
+        val timer = prefs().getLong("timer", 0L)
+        if (timer == bannerTimer) return
+        bannerTimer = timer
+        val name = timerValues.indexOf(timer).takeIf { it > 0 }?.let { timerNames[it] }
+        banner.visibility = if (name == null) View.GONE else View.VISIBLE
+        if (name == null) return
+        val line = SpannableStringBuilder(
+            "⏱ Pesan sementara aktif. Pesan baru akan hilang dari HP ini setelah $name. "
+        )
+        val start = line.length
+        line.append("Ubah timer")
+        line.setSpan(ForegroundColorSpan(Color.parseColor("#E6C068")), start, line.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        banner.text = line
+    }
+
     private fun render() {
+        updateBanner()
         val chat = cleanUp()
         val stamp = "${chat.size}-${chat.lastOrNull()?.optLong("time")}"
         if (stamp == shown) return

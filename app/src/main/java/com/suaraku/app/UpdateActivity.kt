@@ -112,7 +112,6 @@ class UpdateActivity : Activity() {
                 addView(content, LinearLayout.LayoutParams(-1, 0, 35f))
             }, FrameLayout.LayoutParams(-1, -1))
         })
-        Updater.download(this)
     }
 
     override fun onResume() {
@@ -137,10 +136,16 @@ class UpdateActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        moveTaskToBack(true)
+        if (Updater.testing) {
+            Updater.endTest()
+            finish()
+        } else {
+            moveTaskToBack(true)
+        }
     }
 
     private fun render() {
+        if (Updater.state == Updater.State.DOWNLOADING) Updater.poll(this)
         bar.percent = Updater.percent
         if (Updater.state == Updater.State.READY && !autoInstalled &&
             (Build.VERSION.SDK_INT < 26 || packageManager.canRequestPackageInstalls())
@@ -150,7 +155,8 @@ class UpdateActivity : Activity() {
         }
         val s = Updater.state
         status.text = when (s) {
-            Updater.State.DOWNLOADING -> "Lagi upgrade, tunggu bentar ya\n${Updater.percent}%"
+            Updater.State.DOWNLOADING -> if (Updater.waiting) "Menunggu koneksi internet…\n${Updater.percent}%"
+                else "Lagi upgrade, tunggu bentar ya\n${Updater.percent}%"
             Updater.State.READY -> "Update siap, pasang dulu baru mabar"
             Updater.State.INSTALLING -> "Memasang…"
             Updater.State.FAILED -> "Update gagal: ${Updater.error}"

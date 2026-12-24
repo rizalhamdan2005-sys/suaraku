@@ -6,12 +6,45 @@ const PORT = process.env.PORT || 8080;
 const MAX_PER_ROOM = 5;
 let lastChat = 0;
 
+// ---- status online (disimpan di memori, kosong lagi kalau server restart) ----
+const seen = new Map(); // id HP -> { name, time }
+
+function online(req, res) {
+  let body = "";
+  req.on("data", (chunk) => {
+    body += chunk;
+    if (body.length > 500) req.destroy();
+  });
+  req.on("end", () => {
+    try {
+      const msg = JSON.parse(body);
+      const id = String(msg.id || "").slice(0, 40);
+      const name = String(msg.name || "").trim().slice(0, 20);
+      if (!id || !name) throw new Error("data kurang");
+      seen.delete(id);
+      seen.set(id, { name, time: Date.now() });
+      if (seen.size > 200) seen.delete(seen.keys().next().value);
+      const members = [...seen].map(([other, m]) => ({
+        name: m.name,
+        online: Date.now() - m.time < 40000,
+        me: other === id,
+      }));
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ members }));
+    } catch {
+      res.writeHead(400);
+      res.end();
+    }
+  });
+}
+
 const server = http.createServer((req, res) => {
   const reply = (code, text) => {
     res.writeHead(code, { "Content-Type": "text/plain" });
     res.end(text + "\n");
   };
 
+  if (req.method === "POST" && req.url === "/online") return online(req, res);
   if (req.method !== "POST" || req.url !== "/chat") return reply(200, "SuaraKu server aktif, chat v1");
 
   let body = "";

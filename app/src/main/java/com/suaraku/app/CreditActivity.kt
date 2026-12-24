@@ -63,7 +63,7 @@ class CreditActivity : Activity() {
             "📹  Video call grup",
             "💬  Chat, foto, pesan suara",
             "🎮  Tetap aktif saat main game",
-            "🏆  Level dan XP mabar"
+            "🟢  Status online di grup"
         )) {
             features.addView(text(item, 14f, "#FFFFFF").apply { gravity = Gravity.START }, wide(8))
         }

@@ -1,5 +1,6 @@
 package com.suaraku.app
 
+import android.text.InputFilter
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
@@ -40,8 +41,6 @@ class MainActivity : Activity() {
 
     private lateinit var roomCard: LinearLayout
     private lateinit var gameCard: LinearLayout
-    private lateinit var levelText: TextView
-    private lateinit var xpBar: ProgressBar
     private var pages = listOf<View>()
     private var navButtons = listOf<Button>()
     private var currentTab = 0
@@ -126,13 +125,6 @@ class MainActivity : Activity() {
 
         val profile = card()
         profile.addView(text("🎮 PLAYER: $username", 20f, "#00E5FF"))
-        levelText = text("", 14f, "#FFE9A3")
-        profile.addView(levelText, params(8, -2))
-        xpBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
-        xpBar.max = 100
-        xpBar.progressTintList = ColorStateList.valueOf(Color.parseColor("#00E5FF"))
-        profile.addView(xpBar, params(6, 10))
-        updateLevel()
         statusText = text("", 14f, "#BFB3D9")
         profile.addView(statusText, params(6, -2))
         root.addView(profile, params(0, -2))
@@ -214,8 +206,7 @@ class MainActivity : Activity() {
 
         logoutButton = purpleButton("Ganti username")
         logoutButton.setOnClickListener {
-            prefs.edit().remove("name").apply()
-            showLogin()
+            renameUser()
         }
         root.addView(logoutButton, params(20))
 
@@ -246,6 +237,11 @@ class MainActivity : Activity() {
         }
         account.addView(text("👑 $username", 22f, "#FFE9A3"), 0)
         account.addView(bubbleButton, 1, params(14))
+        if (resources.getBoolean(R.bool.tes_update)) {
+            val test = purpleButton("🧪 Tes download update")
+            test.setOnClickListener { Updater.check(this, force = true) }
+            account.addView(test, params(14))
+        }
         root.addView(account, params(0, -2))
         val games = card()
         games.addView(text("🕹️ GAME", 20f, "#FFE9A3"))
@@ -547,14 +543,9 @@ class MainActivity : Activity() {
         if (!::joinButton.isInitialized) return
         val s = VoiceService.session
         val active = s?.active == true
-        if (s != null && active && !s.xpGiven && s.status.startsWith("Terhubung")) {
-            s.xpGiven = true
-            addXp(10)
-        }
         joinButton.text = if (active) "⏹ Keluar dari room" else "▶ MULAI MABAR"
         gameCard.visibility = if (active) View.VISIBLE else View.GONE
         roomCard.visibility = if (active) View.GONE else View.VISIBLE
-        updateLevel()
         muteButton.text = if (s?.muted == true) "🔇 Nyalakan mic" else "🎤 Mute mic"
         statusText.text = s?.status ?: VoiceService.lastStatus ?: "Belum terhubung"
         squadList.removeAllViews()
@@ -585,28 +576,31 @@ class MainActivity : Activity() {
         render()
     }
 
-    // ---------------------------------------------------------------- level
+    /** Nama yang dilihat teman. */
+    private fun displayName() = username
 
-    private fun level() = prefs.getInt("xp", 0) / 100 + 1
-
-    private fun title() = when {
-        level() >= 10 -> "Legend"
-        level() >= 5 -> "Pro"
-        else -> "Pemula"
-    }
-
-    /** Nama yang dilihat teman, lengkap dengan level. */
-    private fun displayName() = "Lv${level()} $username"
-
-    private fun addXp(amount: Int) {
-        prefs.edit().putInt("xp", prefs.getInt("xp", 0) + amount).apply()
-        updateLevel()
-    }
-
-    private fun updateLevel() {
-        val xp = prefs.getInt("xp", 0)
-        levelText.text = "LVL ${level()} ${title()}  •  ${xp % 100}/100 XP"
-        xpBar.progress = xp % 100
+    /** Ganti username lewat jendela kecil; Batal tetap di halaman yang sama. */
+    private fun renameUser() {
+        val input = EditText(this).apply {
+            filters = arrayOf(InputFilter.LengthFilter(20))
+            setText(username)
+            setSelection(text.length)
+        }
+        AlertDialog.Builder(this, R.style.RedDialog)
+            .setTitle("Ganti username")
+            .setView(input)
+            .setPositiveButton("Simpan") { _, _ ->
+                val name = input.text.toString().trim()
+                if (name.isEmpty()) {
+                    toast("Username tidak boleh kosong")
+                } else {
+                    prefs.edit().putString("name", name).apply()
+                    showHome()
+                    render()
+                }
+            }
+            .setNegativeButton("Batal", null)
+            .show()
     }
 
     private fun onJoinClicked() {

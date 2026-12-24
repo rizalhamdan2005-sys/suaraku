@@ -13,6 +13,7 @@ import android.os.Looper
 import android.text.InputFilter
 import android.text.SpannableStringBuilder
 import android.text.Spanned
+import android.text.TextUtils
 import android.text.style.ForegroundColorSpan
 import android.text.style.RelativeSizeSpan
 import android.view.Gravity
@@ -40,6 +41,7 @@ class GrupActivity : Activity() {
     private var shown = ""
     private lateinit var banner: TextView
     private var bannerTimer = -1L
+    private lateinit var online: TextView
 
     private val day = 24L * 60 * 60 * 1000
     private val timerNames = arrayOf("Mati", "24 jam", "7 hari", "90 hari")
@@ -100,7 +102,10 @@ class GrupActivity : Activity() {
                 null, Shader.TileMode.CLAMP
             )
         })
-        names.addView(label("Lounge para player", 12f, "#8F86A8"))
+        online = label("Lounge para player", 12f, "#8F86A8").apply {
+            setOnClickListener { showMembers() }
+        }
+        names.addView(online)
         header.addView(names, LinearLayout.LayoutParams(0, -2, 1f))
         header.addView(label("⏱", 18f, "#E6C068").apply {
             gravity = Gravity.CENTER
@@ -149,8 +154,6 @@ class GrupActivity : Activity() {
         bar.addView(send, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(10) })
         root.addView(bar)
         setContentView(root)
-
-        if (prefs().getString("nama", null) == null) askName()
     }
 
     override fun onResume() {
@@ -165,16 +168,30 @@ class GrupActivity : Activity() {
         super.onPause()
     }
 
-    private fun askName() {
-        val field = EditText(this).apply { filters = arrayOf(InputFilter.LengthFilter(20)) }
+    private fun myName() =
+        getSharedPreferences("suaraku", MODE_PRIVATE).getString("name", "").orEmpty().ifEmpty { "Tamu" }
+
+    // ---------------------------------------------------------------- anggota
+
+    private fun showOnline() {
+        val names = Presence.members.filter { it.online && !it.me }.map { it.name }
+        online.text = when {
+            !Presence.available -> "Lounge para player"
+            names.isEmpty() -> "Belum ada teman online  ›"
+            else -> names.joinToString(", ") + " • online  ›"
+        }
+        online.maxLines = 1
+        online.ellipsize = TextUtils.TruncateAt.END
+    }
+
+    private fun showMembers() {
+        val lines = Presence.members
+            .sortedByDescending { it.online }
+            .map { (if (it.online) "🟢 " else "⚪ ") + it.name + (if (it.me) " (kamu)" else "") }
         AlertDialog.Builder(this, R.style.RedDialog)
-            .setTitle("Nama kamu di Royal Squad")
-            .setView(field)
-            .setCancelable(false)
-            .setPositiveButton("Simpan") { _, _ ->
-                val name = field.text.toString().trim().ifEmpty { "Tamu" }
-                prefs().edit().putString("nama", name).apply()
-            }
+            .setTitle("Anggota grup")
+            .setMessage(if (lines.isEmpty()) "Daftar anggota belum tersedia." else lines.joinToString("\n"))
+            .setPositiveButton("Tutup", null)
             .show()
     }
 
@@ -235,6 +252,7 @@ class GrupActivity : Activity() {
 
     private fun render() {
         updateBanner()
+        showOnline()
         val chat = cleanUp()
         val stamp = "${chat.size}-${chat.lastOrNull()?.optLong("time")}"
         if (stamp == shown) return
@@ -282,7 +300,7 @@ class GrupActivity : Activity() {
         val value = input.text.toString().trim()
         if (value.isEmpty()) return
         val body = JSONObject()
-            .put("name", prefs().getString("nama", "Tamu"))
+            .put("name", myName())
             .put("text", value)
             .put("sender", ChatStore.myId(this))
             .toString()

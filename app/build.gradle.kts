@@ -16,6 +16,8 @@ android {
         val build = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
         versionCode = build
         versionName = "1.$build"
+        // tombol tes download update hanya ada di build branch tes
+        resValue("bool", "tes_update", (System.getenv("GITHUB_REF_NAME") == "tes-fitur-baru").toString())
     }
 
     // Kunci tanda tangan tetap, supaya APK baru bisa menimpa yang lama.

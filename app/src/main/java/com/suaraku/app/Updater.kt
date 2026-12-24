@@ -1,18 +1,20 @@
 package com.suaraku.app
 
 import android.app.Activity
+import android.app.DownloadManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import android.net.Uri
+import android.os.Environment
 import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
-/** Cek versi baru di repo suaraku-apk, unduh (bisa lanjut kalau putus), lalu pasang. */
+/** Cek versi baru di repo suaraku-apk, unduh lewat DownloadManager Android, lalu pasang. */
 object Updater {
     private const val LATEST =
         "https://api.github.com/repos/rizalhamdan2005-sys/suaraku-apk/releases/latest"
@@ -24,19 +26,32 @@ object Updater {
     @Volatile var error = ""
 
     @Volatile private var checking = false
-    @Volatile private var downloading = false
+    @Volatile var testing = false
+    @Volatile var waiting = false
     private var url = ""
     private var version = 0
+
+    private fun manager(context: Context) =
+        context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+
+    private fun saved(context: Context) = context.getSharedPreferences("update", Context.MODE_PRIVATE)
+
+    private fun folder(context: Context) = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
 
     /** Hapus APK update yang sudah terpasang dan foto/VN chat yang lebih dari 3 hari. */
     private fun cleanCache(context: Context) {
         try {
             @Suppress("DEPRECATION")
             val current = context.packageManager.getPackageInfo(context.packageName, 0).versionCode
-            context.cacheDir.listFiles()?.forEach {
-                val v = Regex("update-(\\d+)\\.(apk|part)").matchEntire(it.name)
-                    ?.groupValues?.get(1)?.toIntOrNull()
-                if (v != null && v <= current) it.delete()
+            // di build tes, unduhan percobaan jangan dihapus
+            if (!context.resources.getBoolean(R.bool.tes_update)) {
+                val files = context.cacheDir.listFiles().orEmpty().toList() +
+                    folder(context)?.listFiles().orEmpty().toList()
+                files.forEach {
+                    val v = Regex("update-(\\d+)\\.(apk|part)").matchEntire(it.name)
+                        ?.groupValues?.get(1)?.toIntOrNull()
+                    if (v != null && v <= current) it.delete()
+                }
             }
             val limit = System.currentTimeMillis() - 3 * 24 * 60 * 60 * 1000L
             File(context.cacheDir, "chat").listFiles()?.forEach {
@@ -46,7 +61,8 @@ object Updater {
         }
     }
 
-    fun check(activity: Activity) {
+    /** [force] hanya untuk tombol tes: unduh rilis terbaru walau versinya tidak lebih baru. */
+    fun check(activity: Activity, force: Boolean = false) {
         cleanCache(activity)
         // jangan memotong obrolan atau video call yang sedang jalan
         if (checking || VideoActivity.running || VoiceService.session?.active == true) return
@@ -58,9 +74,10 @@ object Updater {
                 val apk = json.getJSONArray("assets").getJSONObject(0).getString("browser_download_url")
                 @Suppress("DEPRECATION")
                 val current = activity.packageManager.getPackageInfo(activity.packageName, 0).versionCode
-                if (latest > current) {
+                if (force || latest > current) {
                     url = apk
                     version = latest
+                    testing = force
                     activity.runOnUiThread {
                         if (!activity.isFinishing) {
                             activity.startActivity(
@@ -83,69 +100,76 @@ object Updater {
         readTimeout = 30000
     }
 
-    private fun file(context: Context) = File(context.cacheDir, "update-$version.apk")
+    private fun file(context: Context) = File(folder(context), "update-$version.apk")
 
     val pending get() = url.isNotEmpty()
 
-    fun download(context: Context) {
-        if (downloading || url.isEmpty()) return
-        val app = context.applicationContext
-        val done = file(app)
-        if (done.exists()) {
-            percent = 100
-            if (state != State.INSTALLING && state != State.FAILED) state = State.READY
-            return
-        }
-        downloading = true
+    /** Selesai tes: lupakan supaya layar update bisa ditutup. */
+    fun endTest() {
+        url = ""
+        testing = false
         state = State.DOWNLOADING
-        Thread {
-            val part = File(app.cacheDir, "update-$version.part")
-            var tries = 0
-            while (true) {
-                try {
-                    fetch(part)
-                    if (!part.renameTo(done)) throw Exception("Gagal menyimpan file")
-                    percent = 100
-                    state = State.READY
-                    break
-                } catch (e: Exception) {
-                    if (++tries >= 5) {
-                        error = e.message ?: e.javaClass.simpleName
-                        state = State.FAILED
-                        break
-                    }
-                    Thread.sleep(2000L * tries)
-                }
-            }
-            downloading = false
-        }.start()
     }
 
-    private fun fetch(part: File) {
-        val have = if (part.exists()) part.length() else 0L
-        val c = open(url)
-        if (have > 0) c.setRequestProperty("Range", "bytes=$have-")
-        val code = c.responseCode
-        if (code != 200 && code != 206) {
-            if (code == 416) part.delete()
-            throw Exception("Server menjawab $code")
+    /** Mulai unduhan, atau sambung ke unduhan yang sudah berjalan di sistem. */
+    fun download(context: Context) {
+        if (url.isEmpty() || state == State.INSTALLING) return
+        val app = context.applicationContext
+        try {
+            val prefs = saved(app)
+            val id = prefs.getLong("id", -1L)
+            if (id >= 0 && prefs.getInt("version", 0) == version && exists(app, id)) {
+                poll(app)
+                return
+            }
+            if (id >= 0) manager(app).remove(id)
+            file(app).delete()
+            val request = DownloadManager.Request(Uri.parse(url))
+                .setTitle("Update VOICE GLOBAL")
+                .setMimeType("application/vnd.android.package-archive")
+                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setDestinationInExternalFilesDir(app, Environment.DIRECTORY_DOWNLOADS, "update-$version.apk")
+            prefs.edit().putLong("id", manager(app).enqueue(request)).putInt("version", version).apply()
+            percent = 0
+            waiting = false
+            state = State.DOWNLOADING
+        } catch (e: Exception) {
+            error = e.message ?: e.javaClass.simpleName
+            state = State.FAILED
         }
-        val resumed = code == 206
-        var got = if (resumed) have else 0L
-        val total = got + c.contentLength.toLong()
-        c.inputStream.use { input ->
-            FileOutputStream(part, resumed).use { out ->
-                val buffer = ByteArray(65536)
-                while (true) {
-                    val n = input.read(buffer)
-                    if (n < 0) break
-                    out.write(buffer, 0, n)
-                    got += n
-                    if (total > 0) percent = (got * 100 / total).toInt()
+    }
+
+    private fun exists(context: Context, id: Long) =
+        manager(context).query(DownloadManager.Query().setFilterById(id))?.use { it.moveToFirst() } == true
+
+    /** Baca kemajuan unduhan dari sistem. */
+    fun poll(context: Context) {
+        if (state == State.INSTALLING) return
+        val app = context.applicationContext
+        val id = saved(app).getLong("id", -1L)
+        manager(app).query(DownloadManager.Query().setFilterById(id))?.use { c ->
+            if (!c.moveToFirst()) return
+            fun number(column: String) = c.getLong(c.getColumnIndexOrThrow(column))
+            val status = number(DownloadManager.COLUMN_STATUS).toInt()
+            waiting = status == DownloadManager.STATUS_PAUSED
+            when (status) {
+                DownloadManager.STATUS_SUCCESSFUL -> {
+                    percent = 100
+                    // kalau pemasangan sudah gagal, tetap tampilkan galatnya
+                    if (state == State.DOWNLOADING) state = State.READY
+                }
+                DownloadManager.STATUS_FAILED -> {
+                    error = "Unduhan gagal (kode ${number(DownloadManager.COLUMN_REASON)})"
+                    state = State.FAILED
+                }
+                else -> {
+                    val total = number(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
+                    val got = number(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
+                    percent = if (total > 0) (got * 100 / total).toInt() else 0
+                    state = State.DOWNLOADING
                 }
             }
         }
-        if (total > 0 && got < total) throw Exception("Unduhan terputus")
     }
 
     fun install(context: Context) {
@@ -186,10 +210,14 @@ object Updater {
     }
 
     fun retry(context: Context) {
-        state = State.DOWNLOADING
+        val app = context.applicationContext
         // file lama mungkin rusak: hapus, lalu unduh ulang dari awal
-        file(context.applicationContext).delete()
-        download(context)
+        val id = saved(app).getLong("id", -1L)
+        if (id >= 0) manager(app).remove(id)
+        saved(app).edit().clear().apply()
+        file(app).delete()
+        state = State.DOWNLOADING
+        download(app)
     }
 }
 

@@ -305,8 +305,6 @@ class ChatActivity : Activity() {
         val quote = replyTo
         if (!s.sendChat(if (quote != null) "↪ $quote\n$value" else value)) return false
         clearReply()
-        val prefs = getSharedPreferences("suaraku", MODE_PRIVATE)
-        prefs.edit().putInt("xp", prefs.getInt("xp", 0) + 1).apply()
         return true
     }
 

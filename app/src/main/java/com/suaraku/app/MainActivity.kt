@@ -430,13 +430,9 @@ class MainActivity : Activity() {
         val apps = (removed + installed.filter { it.second !in defaults })
             .distinctBy { it.second }
             .sortedBy { it.first.lowercase() }
-        AlertDialog.Builder(this)
-            .setTitle("Pilih game")
-            .setItems(apps.map { it.first }.toTypedArray()) { _, i ->
-                val pkg = apps[i].second
-                if (pkg in hiddenGames()) saveHidden(hiddenGames() - pkg) else saveGames(addedGames() + pkg)
-            }
-            .show()
+        showGamePicker(this, apps) { pkg ->
+            if (pkg in hiddenGames()) saveHidden(hiddenGames() - pkg) else saveGames(addedGames() + pkg)
+        }
     }
 
     private fun favorites(): Set<String> = prefs.getStringSet("favorites", emptySet()) ?: emptySet()

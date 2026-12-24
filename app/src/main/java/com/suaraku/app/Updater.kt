@@ -187,7 +187,9 @@ object Updater {
 
     fun retry(context: Context) {
         state = State.DOWNLOADING
-        if (file(context.applicationContext).exists()) state = State.READY else download(context)
+        // file lama mungkin rusak: hapus, lalu unduh ulang dari awal
+        file(context.applicationContext).delete()
+        download(context)
     }
 }
 

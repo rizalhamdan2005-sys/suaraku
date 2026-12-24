@@ -22,6 +22,7 @@ import android.view.Gravity
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -101,7 +102,7 @@ class MainActivity : Activity() {
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
-    /** Masuk atau daftar. Pengguna lama boleh menunda supaya tidak terkunci kalau server bermasalah. */
+    /** Masuk atau daftar. Wajib sebelum bisa memakai aplikasi. */
     private fun showLogin() {
         val old = username
         val root = page()
@@ -112,7 +113,25 @@ class MainActivity : Activity() {
         val password = field("Sandi (minimal 6 karakter)", "").apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
-        card.addView(password, params(12))
+        // tombol mata: lihat atau sembunyikan sandi
+        val box = FrameLayout(this)
+        password.setPadding(dp(48), password.paddingTop, dp(48), password.paddingBottom)
+        box.addView(password, FrameLayout.LayoutParams(-1, -2))
+        val eye = text("👁", 20f, "#FFFFFF").apply {
+            gravity = Gravity.CENTER
+            alpha = 0.45f
+            contentDescription = "Lihat sandi"
+        }
+        eye.setOnClickListener {
+            val show = eye.alpha < 1f
+            password.inputType = InputType.TYPE_CLASS_TEXT or
+                if (show) InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD else InputType.TYPE_TEXT_VARIATION_PASSWORD
+            password.setSelection(password.text.length)
+            eye.alpha = if (show) 1f else 0.45f
+            eye.contentDescription = if (show) "Sembunyikan sandi" else "Lihat sandi"
+        }
+        box.addView(eye, FrameLayout.LayoutParams(dp(48), -1, Gravity.END))
+        card.addView(box, params(12))
         val login = goldButton("Masuk  ➜")
         val register = purpleButton("Daftar akun baru")
 
@@ -145,14 +164,6 @@ class MainActivity : Activity() {
         card.addView(login, params(18))
         card.addView(register, params(10))
         card.addView(text("Catat sandimu, belum bisa direset.", 12f, "#BFB3D9"), params(10, -2))
-        if (old.isNotEmpty()) {
-            val later = purpleButton("Nanti dulu")
-            later.setOnClickListener {
-                showHome()
-                render()
-            }
-            card.addView(later, params(10))
-        }
         root.addView(card, params(0, -2))
         show(root)
     }

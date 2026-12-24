@@ -105,7 +105,7 @@ class PushService : FirebaseMessagingService() {
         )
         if (sender == ChatStore.myId(this) || ChatStore.visible) return
         show(
-            "chat", "Chat grup", 1, Intent(this, ChatActivity::class.java),
+            "chat", "Chat grup", 1, Intent(this, GrupActivity::class.java),
             "SuaraKu Grup", "$name: $text"
         )
     }

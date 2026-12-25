@@ -25,6 +25,7 @@ object Push {
     fun joinGroup() {
         try {
             FirebaseMessaging.getInstance().subscribeToTopic("grup_global")
+            FirebaseMessaging.getInstance().subscribeToTopic("grup_g2")
         } catch (_: Exception) {
         }
     }
@@ -36,6 +37,7 @@ object Push {
             val messaging = FirebaseMessaging.getInstance()
             for (t in prefs.getStringSet("topics", emptySet()).orEmpty()) messaging.unsubscribeFromTopic(t)
             messaging.unsubscribeFromTopic("grup_global")
+            messaging.unsubscribeFromTopic("grup_g2")
             prefs.edit().remove("topics").apply()
         } catch (_: Exception) {
         }
@@ -61,6 +63,8 @@ object Push {
 /** Penyimpanan chat grup di HP (200 pesan terakhir). */
 object ChatStore {
     @Volatile var visible = false
+    /** Grup yang sedang dibuka; kosong = Royal Squad. */
+    @Volatile var openGroup = ""
 
     private fun prefs(context: Context) =
         context.getSharedPreferences("chatgrup", Context.MODE_PRIVATE)
@@ -73,8 +77,8 @@ object ChatStore {
     }
 
     @Synchronized
-    fun all(context: Context): List<JSONObject> {
-        val array = JSONArray(read(context))
+    fun all(context: Context, group: String = ""): List<JSONObject> {
+        val array = JSONArray(read(context, group))
         return List(array.length()) { array.getJSONObject(it) }
     }
 
@@ -86,8 +90,9 @@ object ChatStore {
     )
 
     @Synchronized
-    private fun read(context: Context): String {
+    private fun read(context: Context, group: String): String {
         val p = prefs(context)
+        if (group.isNotEmpty()) return p.getString(key(context) + "#" + group, null) ?: "[]"
         val key = key(context)
         // riwayat dari versi lama dipindahkan ke akun yang sedang masuk
         val old = p.getString("log", null)
@@ -100,8 +105,9 @@ object ChatStore {
     }
 
     @Synchronized
-    fun save(context: Context, messages: List<JSONObject>) {
-        prefs(context).edit().putString(key(context), JSONArray(messages).toString()).apply()
+    fun save(context: Context, messages: List<JSONObject>, group: String = "") {
+        val key = if (group.isEmpty()) key(context) else key(context) + "#" + group
+        prefs(context).edit().putString(key, JSONArray(messages).toString()).apply()
     }
 
     /** Ganti username: riwayat ikut pindah. */
@@ -109,13 +115,17 @@ object ChatStore {
     fun rename(context: Context, from: String, to: String) {
         val p = prefs(context)
         if (keyOf(from) == keyOf(to)) return
-        val log = p.getString(keyOf(from), null) ?: return
-        p.edit().putString(keyOf(to), log).remove(keyOf(from)).apply()
+        val edit = p.edit()
+        for ((key, value) in p.all) {
+            if (key != keyOf(from) && !key.startsWith(keyOf(from) + "#")) continue
+            edit.putString(keyOf(to) + key.removePrefix(keyOf(from)), value as? String).remove(key)
+        }
+        edit.apply()
     }
 
     @Synchronized
-    fun add(context: Context, message: JSONObject) {
-        save(context, (all(context) + message).takeLast(200))
+    fun add(context: Context, message: JSONObject, group: String = "") {
+        save(context, (all(context, group) + message).takeLast(200), group)
     }
 }
 
@@ -130,7 +140,7 @@ class PushService : FirebaseMessagingService() {
             }
             return
         }
-        if (message.data["kind"] == "chat") {
+        if (message.data["kind"] == "chat" || message.data["kind"] == "gchat") {
             onChat(message.data)
             return
         }
@@ -160,18 +170,20 @@ class PushService : FirebaseMessagingService() {
         val name = data["name"] ?: "Teman"
         val text = data["text"] ?: return
         val sender = data["sender"] ?: ""
-        ChatStore.add(
-            this,
-            JSONObject()
-                .put("name", name)
-                .put("text", text)
-                .put("sender", sender)
-                .put("time", data["time"]?.toLongOrNull() ?: System.currentTimeMillis())
-        )
-        if (sender == ChatStore.myId(this) || ChatStore.visible) return
+        val group = if (data["kind"] == "gchat") data["group"].orEmpty() else ""
+        val groupName = data["groupName"].orEmpty()
+        val message = JSONObject()
+            .put("name", name)
+            .put("text", text)
+            .put("sender", sender)
+            .put("time", data["time"]?.toLongOrNull() ?: System.currentTimeMillis())
+        data["voice"]?.let { message.put("voice", it).put("sec", data["sec"]?.toIntOrNull() ?: 1) }
+        ChatStore.add(this, message, group)
+        if (sender == ChatStore.myId(this) || (ChatStore.visible && ChatStore.openGroup == group)) return
+        val open = Intent(this, GrupActivity::class.java).putExtra("group", group).putExtra("groupName", groupName)
         show(
-            "chat", "Chat grup", 1, Intent(this, GrupActivity::class.java),
-            "✦ Royal Squad", "$name: $text"
+            "chat", "Chat grup", if (group.isEmpty()) 1 else group.hashCode(), open,
+            "✦ " + if (group.isEmpty()) "Royal Squad" else groupName, "$name: $text"
         )
     }
 

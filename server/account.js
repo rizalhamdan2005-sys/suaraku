@@ -269,5 +269,29 @@ module.exports = function accounts(db, createToken) {
     return action({ ...msg, name, newName: cleanName(msg.newName), target: cleanName(msg.target), password: String(msg.password || "").slice(0, 100) });
   }
 
-  return { handle, beat, allow, groups };
+  // ---- pesan suara Royal Squad dan grup, disimpan 7 hari ----
+  const voices = () => db.collection("voices");
+  const KEEP_MS = 7 * 24 * 60 * 60 * 1000;
+
+  async function saveVoice(data, seconds) {
+    const id = crypto.randomBytes(16).toString("hex");
+    await voices().doc(id).set({ data, seconds, time: Date.now() });
+    // bersihkan sedikit-sedikit setiap ada kiriman baru
+    try {
+      const old = await voices().where("time", "<", Date.now() - KEEP_MS).limit(5).get();
+      await Promise.all(old.docs.map((d) => d.ref.delete()));
+    } catch (e) {
+      console.error("Bersih-bersih pesan suara gagal:", e.message);
+    }
+    return id;
+  }
+
+  async function readVoice(id) {
+    if (!/^[a-f0-9]{32}$/.test(id)) throw new Fail(400, "Data kurang");
+    const doc = await voices().doc(id).get();
+    if (!doc.exists) throw new Fail(404, "Pesan suara sudah kedaluwarsa");
+    return doc.data().data;
+  }
+
+  return { handle, beat, allow, groups, saveVoice, readVoice };
 };

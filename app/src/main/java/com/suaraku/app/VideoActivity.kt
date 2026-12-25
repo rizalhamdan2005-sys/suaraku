@@ -43,7 +43,7 @@ class VideoActivity : Activity() {
         private const val MAX_BITRATE = 300_000 // per teman, supaya HP dan kuota tidak jebol
     }
 
-    private class Peer(val pc: PeerConnection, val view: SurfaceViewRenderer, val tile: FrameLayout) {
+    private class Peer(var id: String, val pc: PeerConnection, val view: SurfaceViewRenderer, val tile: FrameLayout) {
         var track: VideoTrack? = null
         var remoteReady = false
         var offerer = false   // hanya pihak ini yang mengulang offer
@@ -66,6 +66,14 @@ class VideoActivity : Activity() {
     private val peers = LinkedHashMap<String, Peer>()
     private val names = HashMap<String, String>()
     private var ws: WebSocket? = null
+    private var server = ""
+    private var room = ""
+    private var myName = ""
+    private var joinedOnce = false
+    private var retries = 0
+    private val reconnect = Runnable { if (!ended) connect() }
+    private val leaving = HashMap<String, Runnable>()       // nama -> batas tunggu
+    private val awaitingKept = HashMap<String, Runnable>()  // id -> kirim offer baru
 
     private lateinit var grid: LinearLayout
     private lateinit var controls: LinearLayout
@@ -165,9 +173,9 @@ class VideoActivity : Activity() {
     }
 
     private fun startCall() {
-        val room = intent.getStringExtra("room").orEmpty()
+        val code = intent.getStringExtra("room").orEmpty()
         val name = intent.getStringExtra("name").orEmpty()
-        val server = intent.getStringExtra("server").orEmpty()
+        server = intent.getStringExtra("server").orEmpty()
             .replaceFirst("https://", "wss://").replaceFirst("http://", "ws://")
         try {
             val base = EglBase.create()
@@ -212,7 +220,9 @@ class VideoActivity : Activity() {
             am.mode = AudioManager.MODE_IN_COMMUNICATION
             am.isSpeakerphoneOn = true
 
-            connect(server, "video-$room", name)
+            room = "video-$code"
+            myName = name
+            connect()
         } catch (e: Throwable) {
             close("Gagal memulai video: ${e.message}")
         }
@@ -281,15 +291,15 @@ class VideoActivity : Activity() {
         setContentView(root)
     }
 
-    private fun connect(url: String, room: String, name: String) {
-        ws = client.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
+    private fun connect() {
+        ws = client.newWebSocket(Request.Builder().url(server).build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                webSocket.send(JSONObject().put("type", "join").put("room", room).put("name", name).toString())
+                webSocket.send(JSONObject().put("type", "join").put("room", room).put("name", myName).toString())
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 main.post {
-                    if (!ended) {
+                    if (!ended && webSocket === ws) {
                         try {
                             handle(JSONObject(text))
                         } catch (_: Exception) {
@@ -299,11 +309,11 @@ class VideoActivity : Activity() {
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                main.post { if (!ended) close("Terputus dari server") }
+                main.post { if (!ended && webSocket === ws) lost("Terputus dari server") }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                main.post { if (!ended) close("Gagal terhubung: ${t.message}") }
+                main.post { if (!ended && webSocket === ws) lost("Gagal terhubung: ${t.message}") }
             }
         })
     }
@@ -313,38 +323,157 @@ class VideoActivity : Activity() {
             "joined" -> {
                 // Yang baru masuk mengirim offer ke semua yang sudah ada di room.
                 val list = m.getJSONArray("peers")
+                val rejoin = joinedOnce
+                val present = LinkedHashMap<String, String>() // nama -> id terbaru
                 for (i in 0 until list.length()) {
-                    val id = list.getJSONObject(i).getString("id")
-                    names[id] = list.getJSONObject(i).optString("name", "Teman")
-                    val p = createPeer(id) ?: continue
-                    sendOffer(id, p)
+                    val item = list.getJSONObject(i)
+                    val name = item.optString("name", "Teman")
+                    if (rejoin && name == myName) continue
+                    present[name] = item.getString("id")
                 }
+                for ((name, id) in present) {
+                    if (revive(name, id) && id in peers) {
+                        signal(id, JSONObject().put("type", "keep"))
+                        val fallback = Runnable {
+                            awaitingKept.remove(id)
+                            freshOffer(id)
+                        }
+                        awaitingKept[id] = fallback
+                        main.postDelayed(fallback, Resume.ACK_MS)
+                    } else {
+                        names[id] = name
+                        val p = createPeer(id) ?: continue
+                        sendOffer(id, p)
+                    }
+                }
+                for (id in peers.keys.toList()) {
+                    val name = names[id] ?: continue
+                    if (id == parkedId(name)) expectReturn(name)
+                }
+                joinedOnce = true
+                retries = 0
                 updateStatus()
             }
 
             "peer-joined" -> {
-                names[m.getString("id")] = m.optString("name", "Teman")
-                Sound.join()
+                val id = m.getString("id")
+                val name = m.optString("name", "Teman")
+                if (name == myName && joinedOnce) return
+                if (!revive(name, id)) {
+                    names[id] = name
+                    Sound.join()
+                }
             }
 
             "peer-left" -> {
-                Sound.leave()
-                dropPeer(m.getString("id"))
+                val id = m.getString("id")
+                val name = names[id] ?: return
+                val p = peers[id]
+                if (p != null && Resume.alive(p.pc)) {
+                    park(id)
+                    expectReturn(name)
+                } else {
+                    Sound.leave()
+                    dropPeer(id)
+                    names.remove(id)
+                }
                 updateStatus()
             }
 
             "signal" -> onSignal(m.getString("from"), m.getJSONObject("data"))
 
-            "error" -> close(m.optString("message", "Kesalahan server"))
+            "error" -> m.optString("message", "Kesalahan server").let {
+                if (joinedOnce) lost(it) else close(it)
+            }
         }
+    }
+
+    /** Server putus: video antar-HP dibiarkan jalan, sinyal disambung lagi. */
+    private fun lost(message: String) {
+        if (!joinedOnce || retries >= 10) {
+            close(message)
+            return
+        }
+        retries++
+        ws?.cancel()
+        ws = null
+        awaitingKept.values.forEach { main.removeCallbacks(it) }
+        awaitingKept.clear()
+        for (id in peers.keys.toList()) {
+            val p = peers[id] ?: continue
+            if (Resume.alive(p.pc)) park(id) else {
+                dropPeer(id)
+                names.remove(id)
+            }
+        }
+        if (retries > 1) statusText.text = "Menyambung ulang… ($retries/10)"
+        main.removeCallbacks(reconnect)
+        main.postDelayed(reconnect, if (retries == 1) 300L else 3000L)
+    }
+
+    private fun parkedId(name: String) = "lama:$name"
+
+    private fun rekey(from: String, to: String) {
+        if (from == to) return
+        names.remove(from)?.let { names[to] = it }
+        peers.remove(from)?.let {
+            it.id = to
+            peers[to] = it
+        }
+    }
+
+    private fun park(id: String) {
+        awaitingKept.remove(id)?.let { main.removeCallbacks(it) }
+        val name = names[id] ?: return
+        rekey(id, parkedId(name))
+    }
+
+    /** Orang yang sama muncul lagi dengan id baru. false kalau memang orang baru. */
+    private fun revive(name: String, id: String): Boolean {
+        for (old in names.filter { it.value == name && it.key != id }.keys.toList()) park(old)
+        val old = parkedId(name)
+        if (old !in names) return false
+        leaving.remove(name)?.let { main.removeCallbacks(it) }
+        val p = peers[old]
+        if (p == null || !Resume.alive(p.pc)) {
+            dropPeer(old)
+            names.remove(old)
+            names[id] = name
+        } else {
+            rekey(old, id)
+        }
+        return true
+    }
+
+    private fun expectReturn(name: String) {
+        leaving.remove(name)?.let { main.removeCallbacks(it) }
+        val task = Runnable {
+            leaving.remove(name)
+            if (!ended && parkedId(name) in names) {
+                dropPeer(parkedId(name))
+                names.remove(parkedId(name))
+                Sound.leave()
+                updateStatus()
+            }
+        }
+        leaving[name] = task
+        main.postDelayed(task, Resume.GRACE_MS)
+    }
+
+    private fun freshOffer(id: String) {
+        if (ended) return
+        dropPeer(id)
+        val p = createPeer(id) ?: return
+        sendOffer(id, p)
     }
 
     private fun updateStatus() {
         statusText.text = if (peers.isEmpty()) "Menunggu teman…" else "${peers.size + 1} orang di video call"
     }
 
-    private fun onIceState(id: String, state: PeerConnection.IceConnectionState?) {
-        val p = peers[id] ?: return
+    private fun onIceState(p: Peer, state: PeerConnection.IceConnectionState?) {
+        val id = p.id
+        if (peers[id] !== p) return
         val info = when (state) {
             PeerConnection.IceConnectionState.CHECKING -> "menyambung…"
             PeerConnection.IceConnectionState.CONNECTED,
@@ -360,9 +489,9 @@ class VideoActivity : Activity() {
         if (state == PeerConnection.IceConnectionState.FAILED) restartIce(id, p)
         if (state == PeerConnection.IceConnectionState.DISCONNECTED) {
             main.postDelayed({
-                if (!ended && peers[id] === p &&
+                if (!ended && peers[p.id] === p &&
                     p.pc.iceConnectionState() == PeerConnection.IceConnectionState.DISCONNECTED
-                ) restartIce(id, p)
+                ) restartIce(p.id, p)
             }, 5000)
         }
     }
@@ -380,9 +509,9 @@ class VideoActivity : Activity() {
         p.pc.createOffer(object : SimpleSdpObserver() {
             override fun onCreateSuccess(sdp: SessionDescription?) {
                 main.post {
-                    if (ended || peers[id] !== p || sdp == null) return@post
+                    if (ended || peers[p.id] !== p || sdp == null) return@post
                     p.pc.setLocalDescription(SimpleSdpObserver(), sdp)
-                    signal(id, JSONObject().put("type", "offer").put("sdp", sdp.description))
+                    signal(p.id, JSONObject().put("type", "offer").put("sdp", sdp.description))
                 }
             }
         }, constraints)
@@ -390,7 +519,23 @@ class VideoActivity : Activity() {
 
     private fun onSignal(from: String, data: JSONObject) {
         when (data.getString("type")) {
+            "keep" -> {
+                val p = peers[from]
+                val ok = p != null && Resume.alive(p.pc)
+                signal(from, JSONObject().put("type", if (ok) "kept" else "renew"))
+            }
+
+            "kept" -> awaitingKept.remove(from)?.let { main.removeCallbacks(it) }
+
+            "renew" -> awaitingKept.remove(from)?.let {
+                main.removeCallbacks(it)
+                freshOffer(from)
+            }
+
             "offer" -> {
+                val offer = SessionDescription(SessionDescription.Type.OFFER, data.getString("sdp"))
+                val old = peers[from]
+                if (old != null && Resume.isNewConnection(old.pc, offer)) dropPeer(from)
                 val p = peers[from] ?: createPeer(from) ?: return
                 p.pc.setRemoteDescription(object : SimpleSdpObserver() {
                     override fun onSetSuccess() {
@@ -409,7 +554,7 @@ class VideoActivity : Activity() {
                             updateStatus()
                         }
                     }
-                }, SessionDescription(SessionDescription.Type.OFFER, data.getString("sdp")))
+                }, offer)
             }
 
             "answer" -> {
@@ -467,12 +612,14 @@ class VideoActivity : Activity() {
         val config = PeerConnection.RTCConfiguration(servers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
         }
+        var owner: Peer? = null
         val pc = f.createPeerConnection(config, object : PeerConnection.Observer {
             override fun onIceCandidate(candidate: IceCandidate?) {
                 if (candidate == null) return
                 main.post {
-                    if (!ended) signal(
-                        id,
+                    val p = owner ?: return@post
+                    if (!ended && peers[p.id] === p) signal(
+                        p.id,
                         JSONObject().put("type", "ice")
                             .put("sdpMid", candidate.sdpMid)
                             .put("sdpMLineIndex", candidate.sdpMLineIndex)
@@ -483,8 +630,8 @@ class VideoActivity : Activity() {
 
             override fun onAddTrack(receiver: RtpReceiver?, streams: Array<out MediaStream>?) {
                 main.post {
-                    val p = peers[id] ?: return@post
-                    if (ended) return@post
+                    val p = owner ?: return@post
+                    if (ended || peers[p.id] !== p) return@post
                     val track = receiver?.track() as? VideoTrack ?: return@post
                     p.track = track
                     track.addSink(p.view)
@@ -493,7 +640,10 @@ class VideoActivity : Activity() {
 
             override fun onSignalingChange(state: PeerConnection.SignalingState?) {}
             override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
-                main.post { if (!ended) onIceState(id, state) }
+                main.post {
+                    val p = owner ?: return@post
+                    if (!ended) onIceState(p, state)
+                }
             }
             override fun onIceConnectionReceivingChange(receiving: Boolean) {}
             override fun onIceGatheringChange(state: PeerConnection.IceGatheringState?) {}
@@ -518,7 +668,8 @@ class VideoActivity : Activity() {
         tile.addView(label, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
             topMargin = (12 * resources.displayMetrics.density).toInt()
         })
-        val p = Peer(pc, view, tile)
+        val p = Peer(id, pc, view, tile)
+        owner = p
         peers[id] = p
         audioTrack?.let { pc.addTrack(it, listOf("video")) }
         videoTrack?.let { track ->
@@ -552,6 +703,9 @@ class VideoActivity : Activity() {
         if (ended) return
         ended = true
         main.removeCallbacks(spawnFloating)
+        main.removeCallbacks(reconnect)
+        leaving.values.forEach { main.removeCallbacks(it) }
+        awaitingKept.values.forEach { main.removeCallbacks(it) }
         val started = factory != null
         ws?.close(1000, "bye")
         try {

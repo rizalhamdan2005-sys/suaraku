@@ -194,6 +194,7 @@ class GrupActivity : Activity() {
     }
 
     private fun showMembers() {
+        Presence.send() // ambil daftar terbaru begitu dibuka
         val dialog = android.app.Dialog(this)
         dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
         val box = LinearLayout(this).apply {

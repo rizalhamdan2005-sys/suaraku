@@ -165,6 +165,7 @@ class MainActivity : Activity() {
                 register.isEnabled = true
                 if (code == 200) {
                     Account.signedIn(this, reply)
+                    Presence.send() // langsung ambil daftar anggota setelah masuk
                     showHome()
                     render()
                     Push.sync(this, favorites())

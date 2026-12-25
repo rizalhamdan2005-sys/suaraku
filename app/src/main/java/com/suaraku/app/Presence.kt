@@ -32,7 +32,7 @@ object Presence {
         override fun run() {
             send()
             // status real-time sudah jalan: server cukup ditanya sesekali untuk daftar anggota
-            main.postDelayed(this, if (Live.ready(app)) 60000L else 10000L)
+            main.postDelayed(this, if (Live.ready(app) && members.isNotEmpty()) 60000L else 10000L)
         }
     }
 

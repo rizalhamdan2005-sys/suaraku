@@ -140,6 +140,13 @@ class PushService : FirebaseMessagingService() {
             }
             return
         }
+        if (message.data["kind"] == "cancel") {
+            val room = message.data["cancelRoom"] ?: return
+            val name = message.data["name"] ?: return
+            val video = message.data["video"] == "1"
+            Handler(Looper.getMainLooper()).post { IncomingCall.cancelFrom(this, room, name, video) }
+            return
+        }
         if (message.data["kind"] == "chat" || message.data["kind"] == "gchat") {
             onChat(message.data)
             return

@@ -395,6 +395,10 @@ class VideoActivity : Activity() {
                 updateStatus()
             }
 
+            "rejected" -> if (waiting) {
+                Toast.makeText(this, "${m.optString("name", "Teman")} menolak panggilan", Toast.LENGTH_LONG).show()
+            }
+
             "signal" -> onSignal(m.getString("from"), m.getJSONObject("data"))
 
             "error" -> m.optString("message", "Kesalahan server").let {
@@ -723,6 +727,7 @@ class VideoActivity : Activity() {
     private fun hangUp() {
         if (ended) return
         ended = true
+        if (waiting) ws?.send(JSONObject().put("type", "cancel").toString())
         stopWaiting()
         main.removeCallbacks(spawnFloating)
         main.removeCallbacks(reconnect)

@@ -200,10 +200,9 @@ module.exports = function accounts(db, createToken) {
           tx.update(ref, fails >= 5 ? { fails: 0, lockedUntil: Date.now() + 5 * 60000 } : { fails });
           return new Fail(403, "Sandi salah");
         }
-        // akun lama belum punya kode: buatkan sekarang
-        const recovery = a.codeHash ? null : newCode();
-        tx.update(ref, { fails: 0, lockedUntil: 0, tokens: addToken(a, token), ...(recovery && recovery.fields) });
-        return { name: a.name, token, data: cleanData(a.data), ...(recovery && { code: recovery.code }) };
+        // akun lama tanpa kode dibuatkan lewat "ensurecode", supaya kodenya pasti ditampilkan
+        tx.update(ref, { fails: 0, lockedUntil: 0, tokens: addToken(a, token) });
+        return { name: a.name, token, data: cleanData(a.data) };
       });
       // dikembalikan (bukan dilempar) supaya hitungan salah sandi tetap tersimpan
       if (result instanceof Fail) throw result;
@@ -221,6 +220,7 @@ module.exports = function accounts(db, createToken) {
     async recover({ name, code, newPassword }) {
       const fields = newPasswordFields(newPassword);
       const token = crypto.randomBytes(32).toString("hex");
+      const recovery = newCode(); // kode lama hangus setelah dipakai
       const result = await db.runTransaction(async (tx) => {
         const ref = col().doc(keyOf(name));
         const doc = await tx.get(ref);
@@ -232,8 +232,8 @@ module.exports = function accounts(db, createToken) {
           tx.update(ref, codeFails >= 5 ? { codeFails: 0, codeLockedUntil: Date.now() + 15 * 60000 } : { codeFails });
           return new Fail(403, "Verifikasi gagal. Masukkan kode verifikasi dengan benar");
         }
-        tx.update(ref, { ...fields, tokens: [sha(token)], fails: 0, lockedUntil: 0, codeFails: 0, codeLockedUntil: 0 });
-        return { name: a.name, token, data: cleanData(a.data) };
+        tx.update(ref, { ...fields, ...recovery.fields, tokens: [sha(token)], fails: 0, lockedUntil: 0, codeFails: 0, codeLockedUntil: 0 });
+        return { name: a.name, token, data: cleanData(a.data), code: recovery.code };
       });
       if (result instanceof Fail) throw result;
       await mark({ hidden: { [keyOf(name)]: false } });
@@ -260,6 +260,17 @@ module.exports = function accounts(db, createToken) {
         tx.update(ref, { ...recovery.fields, codeFails: 0, codeLockedUntil: 0 });
       });
       return { code: recovery.code };
+    },
+
+    // akun lama yang masih masuk: buatkan kode kalau belum punya
+    async ensurecode({ name, token }) {
+      const recovery = newCode();
+      return db.runTransaction(async (tx) => {
+        const { ref, account } = await owned(tx, name, token);
+        if (account.codeHash) return {};
+        tx.update(ref, recovery.fields);
+        return { code: recovery.code };
+      });
     },
 
     async save({ name, token, data }) {

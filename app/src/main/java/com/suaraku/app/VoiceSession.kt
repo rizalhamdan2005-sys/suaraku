@@ -489,6 +489,7 @@ class VoiceSession(
     }
 
     private fun teardown() {
+        if (waiting) ws?.send(JSONObject().put("type", "cancel").toString())
         stopWaiting()
         hideBubble()
         main.removeCallbacks(levelCheck)
@@ -754,6 +755,10 @@ class VoiceSession(
                     Sound.leave()
                 }
                 onChange()
+            }
+
+            "rejected" -> if (waiting) {
+                Toast.makeText(appContext, "${m.optString("name", "Teman")} menolak panggilan", Toast.LENGTH_LONG).show()
             }
 
             "signal" -> handleSignal(m.getString("from"), m.getJSONObject("data"))

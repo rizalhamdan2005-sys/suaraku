@@ -21,6 +21,12 @@ import android.view.Gravity
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONObject
 
 /** Panggilan masuk: notifikasi yang berdering terus dengan tombol Angkat dan Tolak. */
 object IncomingCall {
@@ -35,6 +41,7 @@ object IncomingCall {
 
     fun show(context: Context, room: String, name: String, video: Boolean, timeLeft: Long) {
         val manager = manager(context)
+        prefs(context).edit().putString("ringing", key(room, name, video)).apply()
         val sound = Uri.parse("android.resource://${context.packageName}/raw/dering")
         val audio = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
@@ -64,7 +71,11 @@ object IncomingCall {
                 .putExtra("answer", answer).putExtra("until", System.currentTimeMillis() + timeLeft),
             flags
         )
-        val reject = PendingIntent.getBroadcast(context, 0, Intent(context, RejectCall::class.java), flags)
+        val reject = PendingIntent.getBroadcast(
+            context, 0,
+            Intent(context, RejectCall::class.java).putExtra("room", room).putExtra("video", video),
+            flags
+        )
         val open = screen(1, false)
 
         @Suppress("DEPRECATION")
@@ -88,14 +99,71 @@ object IncomingCall {
         }
     }
 
+    private fun prefs(context: Context) = context.getSharedPreferences("suaraku", Context.MODE_PRIVATE)
+
+    private fun key(room: String, name: String, video: Boolean) = "$room|${name.lowercase()}|$video"
+
+    /** Penelepon membatalkan: tutup hanya kalau itu panggilan yang sedang berdering. */
+    fun cancelFrom(context: Context, room: String, name: String, video: Boolean) {
+        if (prefs(context).getString("ringing", "") == key(room, name, video)) cancel(context)
+    }
+
+    /** Tolak: matikan dering lalu kabari penelepon. */
+    fun reject(context: Context, room: String, video: Boolean, done: () -> Unit = {}) {
+        cancel(context)
+        val message = JSONObject()
+            .put("type", "reject")
+            .put("room", if (video) "video-$room" else room)
+            .put("name", prefs(context).getString("name", "").orEmpty())
+            .toString()
+        val main = Handler(Looper.getMainLooper())
+        var finished = false
+        val finish = Runnable {
+            if (!finished) {
+                finished = true
+                done()
+            }
+        }
+        val client = OkHttpClient()
+        val socket = client.newWebSocket(
+            Request.Builder().url("wss://suaraku-beta.vercel.app").build(),
+            object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    webSocket.send(message)
+                    webSocket.close(1000, "bye")
+                }
+
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    main.post(finish)
+                }
+
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    main.post(finish)
+                }
+            }
+        )
+        main.postDelayed({
+            if (!finished) socket.cancel()
+            finish.run()
+        }, 6000)
+    }
+
     fun cancel(context: Context) {
+        prefs(context).edit().remove("ringing").apply()
         manager(context).cancel(ID)
         closeScreen?.invoke()
     }
 }
 
 class RejectCall : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) = IncomingCall.cancel(context)
+    override fun onReceive(context: Context, intent: Intent) {
+        val pending = goAsync()
+        IncomingCall.reject(
+            context.applicationContext,
+            intent.getStringExtra("room").orEmpty(),
+            intent.getBooleanExtra("video", false)
+        ) { pending.finish() }
+    }
 }
 
 /** Layar panggilan masuk, juga muncul di atas layar kunci. */
@@ -169,7 +237,13 @@ class IncomingCallActivity : Activity() {
         root.addView(label(intent.getStringExtra("name").orEmpty(), 28f, "#FFE9A3"))
         root.addView(label(if (video) "Video call masuk" else "Panggilan suara masuk", 15f, "#BFB3D9"))
         val row = LinearLayout(this)
-        row.addView(button("Tolak", "#C0392B") { IncomingCall.cancel(this) },
+        row.addView(button("Tolak", "#C0392B") {
+            IncomingCall.reject(
+                applicationContext,
+                intent.getStringExtra("room").orEmpty(),
+                intent.getBooleanExtra("video", false)
+            )
+        },
             LinearLayout.LayoutParams(0, dp(64), 1f).apply { marginEnd = dp(12) })
         row.addView(button("Angkat", "#1E8E5A") { answer() },
             LinearLayout.LayoutParams(0, dp(64), 1f).apply { marginStart = dp(12) })

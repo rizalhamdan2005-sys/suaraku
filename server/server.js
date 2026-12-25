@@ -250,6 +250,20 @@ function notifyRoom(fullRoom, name, ring) {
     .catch((e) => console.error("Notif gagal:", e.message));
 }
 
+// sengaja tanpa field "room", supaya aplikasi versi lama mengabaikannya
+function notifyCancel(fullRoom, name) {
+  if (!messaging) return;
+  const video = fullRoom.startsWith("video-");
+  const room = video ? fullRoom.slice(6) : fullRoom;
+  messaging
+    .send({
+      topic: topic(room),
+      data: { kind: "cancel", cancelRoom: room, name, video: video ? "1" : "0" },
+      android: { priority: "high", ttl: 60000 },
+    })
+    .catch((e) => console.error("Batal panggilan gagal:", e.message));
+}
+
 function send(ws, obj) {
   if (ws.readyState === 1) ws.send(JSON.stringify(obj));
 }
@@ -298,6 +312,26 @@ wss.on("connection", (ws) => {
       for (const [pid, m] of members) {
         if (pid !== id) send(m.ws, { type: "peer-joined", id, name });
       }
+      return;
+    }
+
+    // penelepon berhenti sebelum ada yang angkat: matikan dering di HP teman
+    if (msg.type === "cancel") {
+      const { room } = ws.meta;
+      if (room && !ws.meta.cancelled && rooms.get(room)?.size === 1) {
+        ws.meta.cancelled = true;
+        notifyCancel(room, rooms.get(room).values().next().value.name);
+      }
+      return;
+    }
+
+    // teman menolak: beri tahu yang ada di room (tanpa ikut masuk)
+    if (msg.type === "reject") {
+      const room = String(msg.room || "").trim().toLowerCase().slice(0, 46);
+      const name = String(msg.name || "Teman").trim().slice(0, 20) || "Teman";
+      if (ws.rejected) return; // sekali per koneksi
+      ws.rejected = true;
+      for (const m of rooms.get(room)?.values() || []) send(m.ws, { type: "rejected", name });
       return;
     }
 

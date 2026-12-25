@@ -344,6 +344,24 @@ class MainActivity : Activity() {
         pages = listOf(home, View(this), favorite, account, View(this), games)
         showWithNav(root)
         showCode()
+        ensureCode()
+    }
+
+    /** Akun lama yang belum punya kode verifikasi dibuatkan sekali. */
+    private fun ensureCode() {
+        val name = username
+        val done = "hascode@" + name.lowercase()
+        if (prefs.getBoolean(done, false) || Account.token(this).isEmpty()) return
+        val body = JSONObject().put("action", "ensurecode").put("name", name).put("token", Account.token(this))
+        Account.call(body) { status, reply ->
+            if (status != 200) return@call
+            prefs.edit().putBoolean(done, true).apply()
+            val code = reply.optString("code")
+            if (code.isNotEmpty()) {
+                prefs.edit().putString("code@" + name.lowercase(), code).apply()
+                if (!isFinishing && username == name) showCode()
+            }
+        }
     }
 
     private fun showWithNav(root: View) {
@@ -776,6 +794,7 @@ class MainActivity : Activity() {
                     .put("code", code.text.toString()).put("newPassword", fresh.text.toString())
                 request(body, button) { reply ->
                     close()
+                    keepCode(reply)
                     Account.signedIn(this, reply)
                     Presence.send()
                     showHome()

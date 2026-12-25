@@ -65,6 +65,38 @@ function online(req, res) {
   });
 }
 
+// Daftar grup dan chat di dalam grup (Royal Squad tetap lewat /chat)
+function groupRequest(req, res) {
+  readJson(req, 4000, async (msg) => {
+    if (!account || !messaging) return json(res, 503, { error: "Server belum siap" });
+    try {
+      const result = await account.groups(msg);
+      if (msg.action === "chat") {
+        const name = String(msg.name).trim().slice(0, 20);
+        const text = String(msg.text || "").trim().slice(0, 400);
+        if (!text) return json(res, 400, { error: "Pesan kosong" });
+        const who = name.toLowerCase();
+        if (Date.now() - (lastChat.get(who) || 0) < 500) return json(res, 429, { error: "Terlalu cepat" });
+        lastChat.set(who, Date.now());
+        await messaging.send({
+          // topik sendiri, supaya aplikasi versi lama tidak menerima chat grup lain
+          topic: "grup_g2",
+          data: {
+            kind: "gchat", group: result.group.id, groupName: result.group.name, name, text,
+            sender: String(msg.sender || "").slice(0, 40), time: String(Date.now()),
+          },
+          android: { priority: "high", ttl: 2419200000 },
+        });
+      }
+      json(res, 200, { ...result, ok: true });
+    } catch (e) {
+      if (e.code >= 400 && e.code < 600) return json(res, e.code, { error: e.message });
+      console.error("Grup gagal:", e.message);
+      json(res, 500, { error: "Server bermasalah, coba lagi" });
+    }
+  });
+}
+
 const server = http.createServer((req, res) => {
   const reply = (code, text) => {
     res.writeHead(code, { "Content-Type": "text/plain" });
@@ -72,6 +104,7 @@ const server = http.createServer((req, res) => {
   };
 
   if (req.method === "POST" && req.url === "/online") return online(req, res);
+  if (req.method === "POST" && req.url === "/group") return groupRequest(req, res);
   if (req.method === "POST" && req.url === "/account") return accountRequest(req, res);
   if (req.method !== "POST" || req.url !== "/chat") return reply(200, "SuaraKu server aktif, chat v1");
 

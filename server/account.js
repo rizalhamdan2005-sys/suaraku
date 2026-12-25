@@ -98,6 +98,52 @@ module.exports = function accounts(db, createToken) {
     };
   }
 
+  // ---- grup: semua boleh membuat, yang menghapus hanya pembuat atau developer ----
+  const groupDoc = () => db.collection("state").doc("groups");
+  const readGroups = async () => ((await groupDoc().get()).data() || {}).list || {};
+
+  async function groups(msg) {
+    const name = cleanName(msg.name);
+    if (!name) throw new Fail(400, "Data kurang");
+    await allow(name, msg.token);
+    const me = keyOf(name);
+    const dev = me === keyOf(DEV);
+    const view = (all) =>
+      Object.entries(all)
+        .sort((a, b) => a[1].time - b[1].time)
+        .map(([id, g]) => ({ id, name: g.name, owner: g.owner, canDelete: dev || keyOf(g.owner) === me }));
+
+    if (msg.action === "list") return { groups: view(await readGroups()) };
+
+    if (msg.action === "chat") {
+      const id = String(msg.id || "");
+      const all = await readGroups();
+      if (!Object.hasOwn(all, id)) throw new Fail(404, "Grup sudah dihapus");
+      return { group: { id, name: all[id].name } };
+    }
+
+    if (msg.action !== "add" && msg.action !== "del") throw new Fail(400, "Data kurang");
+    return db.runTransaction(async (tx) => {
+      const all = ((await tx.get(groupDoc())).data() || {}).list || {};
+      if (msg.action === "add") {
+        const title = String(msg.title || "").replace(/\s+/g, " ").trim().slice(0, 30);
+        if (!title) throw new Fail(400, "Nama grup kosong");
+        if (Object.keys(all).length >= 50) throw new Fail(409, "Grup sudah penuh (maks 50)");
+        if (Object.values(all).some((g) => g.name.toLowerCase() === title.toLowerCase())) {
+          throw new Fail(409, "Nama grup sudah dipakai");
+        }
+        all["g" + crypto.randomBytes(8).toString("hex")] = { name: title, owner: name, time: Date.now() };
+      } else {
+        const id = String(msg.id || "");
+        if (!Object.hasOwn(all, id)) return { groups: view(all) };
+        if (!dev && keyOf(all[id].owner) !== me) throw new Fail(403, "Hanya pembuat grup yang bisa hapus");
+        delete all[id];
+      }
+      tx.set(groupDoc(), { list: all });
+      return { groups: view(all) };
+    });
+  }
+
   const addToken = (account, token) => [...(account.tokens || []), sha(token)].slice(-3);
 
   async function owned(tx, name, token) {
@@ -197,10 +243,14 @@ module.exports = function accounts(db, createToken) {
       await db.runTransaction(async (tx) => {
         const { ref, account } = await owned(tx, name, token);
         const next = col().doc(keyOf(newName));
-        if (keyOf(newName) !== keyOf(name)) {
-          if ((await tx.get(next)).exists) throw new Fail(409, "Username sudah dipakai");
-          tx.delete(ref);
-        }
+        const moved = keyOf(newName) !== keyOf(name);
+        if (moved && (await tx.get(next)).exists) throw new Fail(409, "Username sudah dipakai");
+        // grup buatannya ikut pindah ke nama baru
+        const all = ((await tx.get(groupDoc())).data() || {}).list || {};
+        const mine = Object.values(all).filter((g) => keyOf(g.owner) === keyOf(name));
+        for (const g of mine) g.owner = newName;
+        if (moved) tx.delete(ref);
+        if (mine.length) tx.set(groupDoc(), { list: all });
         tx.set(next, { ...account, name: newName });
       });
       names.delete(keyOf(name));
@@ -219,5 +269,5 @@ module.exports = function accounts(db, createToken) {
     return action({ ...msg, name, newName: cleanName(msg.newName), target: cleanName(msg.target), password: String(msg.password || "").slice(0, 100) });
   }
 
-  return { handle, beat, allow };
+  return { handle, beat, allow, groups };
 };

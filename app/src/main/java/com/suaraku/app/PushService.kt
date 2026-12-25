@@ -79,6 +79,11 @@ object ChatStore {
     }
 
     @Synchronized
+    fun clear(context: Context) {
+        prefs(context).edit().remove("log").apply()
+    }
+
+    @Synchronized
     fun add(context: Context, message: JSONObject) {
         val last = (all(context) + message).takeLast(200)
         prefs(context).edit().putString("log", JSONArray(last).toString()).apply()
@@ -105,7 +110,7 @@ class PushService : FirebaseMessagingService() {
         val room = message.data["room"] ?: return
         val name = message.data["name"] ?: "Teman"
         val video = message.data["kind"] == "video"
-        val intent = Intent(this, MainActivity::class.java).putExtra("room", room)
+        val intent = Intent(this, MainActivity::class.java).putExtra("room", room).putExtra("video", video)
         show(
             "ajakan", "Ajakan mabar", room.hashCode(), intent,
             "🎮 $name lagi di room $room",

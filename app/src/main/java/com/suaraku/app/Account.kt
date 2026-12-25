@@ -70,6 +70,18 @@ object Account {
         if (Presence.visible) openLogin(app)
     }
 
+    /** true selama ganti username, supaya 401 sesaat tidak dianggap sesi habis. */
+    @Volatile var renaming = false
+
+    /** Token ditolak server: keluar dan minta masuk lagi. */
+    fun expired(context: Context) {
+        val app = context.applicationContext
+        if (renaming || token(app).isEmpty()) return
+        prefs(app).edit().putBoolean("expired", true).apply()
+        endSession(app)
+        if (Presence.visible) openLogin(app)
+    }
+
     private fun endSession(app: Context) {
         prefs(app).edit().remove("token").remove("synced").apply()
         Presence.members = emptyList()
@@ -95,6 +107,11 @@ object Account {
     /** Simpan akun ke HP dan gabungkan data dari server dengan data di HP. */
     fun signedIn(context: Context, reply: JSONObject) {
         val p = prefs(context)
+        // akun berbeda di HP yang sama: jangan perlihatkan chat akun sebelumnya
+        val previous = p.getString("name", "").orEmpty()
+        if (previous.isNotEmpty() && !previous.equals(reply.getString("name"), ignoreCase = true)) {
+            ChatStore.clear(context)
+        }
         val edit = p.edit()
             .putString("name", reply.getString("name"))
             .putString("token", reply.getString("token"))
@@ -124,7 +141,7 @@ object Account {
             .put("data", data)
         call(body) { code, _ ->
             if (code == 200) prefs(app).edit().putString("synced", data.toString()).apply()
-            if (code == 401) prefs(app).edit().remove("token").apply()
+            if (code == 401 && token(app) == token) expired(app)
         }
     }
 }

@@ -74,6 +74,13 @@ object Presence {
                 c.doOutput = true
                 c.setRequestProperty("Content-Type", "application/json")
                 c.outputStream.use { it.write(body.toByteArray()) }
+                if (c.responseCode == 401) {
+                    main.post {
+                        val now = app.getSharedPreferences("suaraku", Context.MODE_PRIVATE).getString("name", "")
+                        if (Account.token(app) == token && now == name) Account.expired(app)
+                    }
+                    return@execute
+                }
                 val reply = JSONObject(c.inputStream.bufferedReader().use { it.readText() })
                 // abaikan jawaban untuk sesi lama (sudah keluar lalu masuk lagi)
                 if (Account.token(app) != token) return@execute

@@ -75,9 +75,12 @@ class MainActivity : Activity() {
     private fun openInvite() {
         val code = intent.getStringExtra("room") ?: return
         if (!::roomInput.isInitialized || VoiceService.session?.active == true) return
+        val video = intent.getBooleanExtra("video", false)
         intent.removeExtra("room")
+        intent.removeExtra("video")
         roomInput.setText(code)
         openTab(0)
+        if (video) openVideo()
     }
 
     override fun onStart() {
@@ -110,6 +113,10 @@ class MainActivity : Activity() {
         if (prefs.getBoolean("kicked", false)) {
             prefs.edit().remove("kicked").apply()
             toast("Kamu dikeluarkan developer. Silakan masuk lagi")
+        }
+        if (prefs.getBoolean("expired", false)) {
+            prefs.edit().remove("expired").apply()
+            toast("Sesi habis. Silakan masuk lagi")
         }
         val old = username
         val root = page()
@@ -679,7 +686,9 @@ class MainActivity : Activity() {
         if (token.isEmpty()) return apply()
         val body = JSONObject().put("action", "rename").put("name", username)
             .put("token", token).put("newName", name)
+        Account.renaming = true
         Account.call(body) { code, reply ->
+            Account.renaming = false
             if (code == 200) apply()
             else toast(reply.optString("error").ifEmpty { "Server belum bisa dihubungi" })
         }

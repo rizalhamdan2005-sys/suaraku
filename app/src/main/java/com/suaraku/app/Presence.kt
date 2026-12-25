@@ -71,7 +71,9 @@ object Presence {
     }
 
     private fun merge() {
-        members = fromServer.map { it.copy(online = it.online || it.me || Live.online(it.name)) }
+        // Kalau real-time tersambung, catatan "online" dari server diabaikan karena bisa basi.
+        val live = Live.ready(app)
+        members = fromServer.map { it.copy(online = it.me || if (live) Live.online(it.name) else it.online) }
     }
 
     fun remove(name: String) {

@@ -52,7 +52,10 @@ object Live {
             db.getReference(".info/connected").addValueEventListener(object : ValueEventListener {
                 override fun onDataChange(s: DataSnapshot) {
                     connected = s.getValue(Boolean::class.java) == true
-                    if (connected) publish()
+                    if (connected) {
+                        publish()
+                        changed()
+                    }
                 }
                 override fun onCancelled(e: DatabaseError) {}
             })

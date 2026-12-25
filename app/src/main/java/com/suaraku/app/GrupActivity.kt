@@ -279,7 +279,7 @@ class GrupActivity : Activity() {
                     .put("token", Account.token(this)).put("target", name)
                 Account.call(body) { code, reply ->
                     if (code == 200) {
-                        Presence.members = Presence.members.filter { it.name != name }
+                        Presence.remove(name)
                         members.dismiss()
                         Toast.makeText(this, "$name dihapus", Toast.LENGTH_SHORT).show()
                     } else {

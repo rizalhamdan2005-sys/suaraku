@@ -53,4 +53,7 @@ dependencies {
     // notifikasi "teman masuk room"
     implementation(platform("com.google.firebase:firebase-bom:33.1.2"))
     implementation("com.google.firebase:firebase-messaging")
+    // status online/offline real-time
+    implementation("com.google.firebase:firebase-auth")
+    implementation("com.google.firebase:firebase-database")
 }

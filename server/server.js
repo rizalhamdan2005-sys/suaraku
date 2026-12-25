@@ -4,7 +4,7 @@ const { WebSocketServer } = require("ws");
 
 const PORT = process.env.PORT || 8080;
 const MAX_PER_ROOM = 5;
-let lastChat = 0;
+const lastChat = new Map(); // nama -> waktu chat terakhir
 
 // ---- akun dan status online ----
 let account = null; // null kalau Firebase belum siap
@@ -89,8 +89,9 @@ const server = http.createServer((req, res) => {
       if (!text) return reply(400, "Pesan kosong");
       if (!messaging || !account) return reply(503, "Firebase belum siap");
       await account.allow(name, msg.token);
-      if (Date.now() - lastChat < 500) return reply(429, "Terlalu cepat");
-      lastChat = Date.now();
+      const who = name.toLowerCase();
+      if (Date.now() - (lastChat.get(who) || 0) < 500) return reply(429, "Terlalu cepat");
+      lastChat.set(who, Date.now());
 
       await messaging.send({
         topic: "grup_global",

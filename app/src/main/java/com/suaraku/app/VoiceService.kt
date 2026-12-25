@@ -93,12 +93,14 @@ class VoiceService : Service() {
         )
         session = s
         s.start(server, room, name)
+        Live.refresh()
     }
 
     private fun shutdown() {
         session?.stop()
         session?.let { lastStatus = it.status }
         session = null
+        Live.refresh()
         releaseLocks()
         resetAudio()
         stopForeground(Service.STOP_FOREGROUND_REMOVE)
@@ -109,6 +111,7 @@ class VoiceService : Service() {
     override fun onDestroy() {
         session?.stop()
         session = null
+        Live.refresh()
         releaseLocks()
         resetAudio()
         listener?.invoke()

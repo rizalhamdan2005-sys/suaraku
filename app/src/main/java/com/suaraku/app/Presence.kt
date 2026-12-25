@@ -15,6 +15,8 @@ object Presence {
     data class Member(val name: String, val online: Boolean, val me: Boolean)
 
     @Volatile var members: List<Member> = emptyList()
+    /** Daftar terakhir dari server, sebelum ditambah status real-time. */
+    private var fromServer: List<Member> = emptyList()
     @Volatile var available = false
     /** true kalau akun ini developer (boleh menghapus anggota). */
     @Volatile var dev = false
@@ -29,15 +31,20 @@ object Presence {
     private val beat = object : Runnable {
         override fun run() {
             send()
-            main.postDelayed(this, 10000)
+            // status real-time sudah jalan: server cukup ditanya sesekali untuk daftar anggota
+            main.postDelayed(this, if (Live.ready(app)) 60000L else 10000L)
         }
     }
 
     fun start(application: Application) {
         app = application
+        Live.start(application) { main.post { merge() } }
         application.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
             override fun onActivityStarted(activity: Activity) {
-                if (screens++ == 0) main.post(beat)
+                if (screens++ == 0) {
+                    main.post(beat)
+                    main.post { Live.refresh() }
+                }
                 // sudah keluar atau dikeluarkan: halaman lain tidak boleh dibuka
                 if (Account.token(activity).isEmpty() && activity !is MainActivity && activity !is UpdateActivity) {
                     Account.openLogin(activity)
@@ -48,7 +55,10 @@ object Presence {
                 if (--screens == 0) {
                     main.removeCallbacks(beat)
                     available = false
-                    if (!activity.isChangingConfigurations) send(offline = true)
+                    if (!activity.isChangingConfigurations) {
+                        send(offline = true)
+                        Live.refresh()
+                    }
                 }
             }
 
@@ -60,11 +70,31 @@ object Presence {
         })
     }
 
+    private fun merge() {
+        members = fromServer.map { it.copy(online = it.online || it.me || Live.online(it.name)) }
+    }
+
+    fun remove(name: String) {
+        fromServer = fromServer.filter { it.name != name }
+        merge()
+    }
+
+    fun clear() {
+        fromServer = emptyList()
+        members = emptyList()
+        available = false
+        dev = false
+    }
+
     fun send(offline: Boolean = false) {
         val name = app.getSharedPreferences("suaraku", Context.MODE_PRIVATE).getString("name", "").orEmpty()
         val token = Account.token(app)
         if (name.isEmpty() || token.isEmpty()) return
-        val body = JSONObject().put("id", ChatStore.myId(app)).put("name", name).put("token", token).put("offline", offline).toString()
+        val live = Live.ready(app)
+        // status offline sudah diurus real-time
+        if (offline && live) return
+        if (!offline) Live.refresh()
+        val body = JSONObject().put("id", ChatStore.myId(app)).put("name", name).put("token", token).put("offline", offline).put("rt", live).toString()
         queue.execute {
             try {
                 val c = URL("https://suaraku-beta.vercel.app/online").openConnection() as HttpURLConnection
@@ -89,9 +119,15 @@ object Presence {
                     return@execute
                 }
                 val list = reply.getJSONArray("members")
-                members = List(list.length()) {
+                val fresh = List(list.length()) {
                     val m = list.getJSONObject(it)
                     Member(m.getString("name"), m.getBoolean("online"), m.getBoolean("me"))
+                }
+                main.post {
+                    if (Account.token(app) == token) {
+                        fromServer = fresh
+                        merge()
+                    }
                 }
                 dev = reply.optBoolean("dev")
                 available = !offline

@@ -84,9 +84,8 @@ object Account {
 
     private fun endSession(app: Context) {
         prefs(app).edit().remove("token").remove("synced").apply()
-        Presence.members = emptyList()
-        Presence.available = false
-        Presence.dev = false
+        Presence.clear()
+        Live.signOut()
         if (VoiceService.session?.active == true) {
             try {
                 app.startService(Intent(app, VoiceService::class.java).setAction(VoiceService.ACTION_STOP))

@@ -679,7 +679,9 @@ class MainActivity : Activity() {
     private fun changeName(name: String) {
         fun apply() {
             ChatStore.rename(this, username, name)
+            Live.signOut()
             prefs.edit().putString("name", name).apply()
+            Live.refresh()
             showHome()
             render()
         }

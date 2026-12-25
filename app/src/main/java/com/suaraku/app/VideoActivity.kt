@@ -70,6 +70,8 @@ class VideoActivity : Activity() {
     private var room = ""
     private var myName = ""
     private var joinedOnce = false
+    private var waiting = false // berdering, belum ada teman
+    private val noAnswer = Runnable { if (!ended && waiting) close("Nggak ada yang angkat") }
     private var retries = 0
     private val reconnect = Runnable { if (!ended) connect() }
     private val leaving = HashMap<String, Runnable>()       // nama -> batas tunggu
@@ -350,6 +352,14 @@ class VideoActivity : Activity() {
                     val name = names[id] ?: continue
                     if (id == parkedId(name)) expectReturn(name)
                 }
+                if (!joinedOnce && present.isEmpty()) {
+                    // orang pertama di room: berdering sambil menunggu
+                    waiting = true
+                    Sound.ringStart()
+                    main.postDelayed(noAnswer, Sound.NO_ANSWER_MS)
+                } else if (present.isNotEmpty()) {
+                    stopWaiting()
+                }
                 joinedOnce = true
                 retries = 0
                 updateStatus()
@@ -359,6 +369,10 @@ class VideoActivity : Activity() {
                 val id = m.getString("id")
                 val name = m.optString("name", "Teman")
                 if (name == myName && joinedOnce) return
+                if (waiting) {
+                    stopWaiting()
+                    updateStatus()
+                }
                 if (!revive(name, id)) {
                     names[id] = name
                     Sound.join()
@@ -409,6 +423,12 @@ class VideoActivity : Activity() {
         if (retries > 1) statusText.text = "Menyambung ulang… ($retries/10)"
         main.removeCallbacks(reconnect)
         main.postDelayed(reconnect, if (retries == 1) 300L else 3000L)
+    }
+
+    private fun stopWaiting() {
+        waiting = false
+        main.removeCallbacks(noAnswer)
+        Sound.ringStop()
     }
 
     private fun parkedId(name: String) = "lama:$name"
@@ -468,7 +488,7 @@ class VideoActivity : Activity() {
     }
 
     private fun updateStatus() {
-        statusText.text = if (peers.isEmpty()) "Menunggu teman…" else "${peers.size + 1} orang di video call"
+        statusText.text = if (waiting) "Memanggil…" else if (peers.isEmpty()) "Menunggu teman…" else "${peers.size + 1} orang di video call"
     }
 
     private fun onIceState(p: Peer, state: PeerConnection.IceConnectionState?) {
@@ -702,6 +722,7 @@ class VideoActivity : Activity() {
     private fun hangUp() {
         if (ended) return
         ended = true
+        stopWaiting()
         main.removeCallbacks(spawnFloating)
         main.removeCallbacks(reconnect)
         leaving.values.forEach { main.removeCallbacks(it) }

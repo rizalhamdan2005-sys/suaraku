@@ -14,6 +14,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.WindowManager
 import android.widget.TextView
+import android.widget.Toast
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -116,6 +117,13 @@ class VoiceSession(
     private var joinedOnce = false
     private var retries = 0
     private val reconnect = Runnable { if (active) connect() }
+    private var waiting = false                                  // berdering, belum ada teman
+    private val noAnswer = Runnable {
+        if (active && waiting) {
+            Toast.makeText(appContext, "Nggak ada yang angkat", Toast.LENGTH_LONG).show()
+            fail("Nggak ada yang angkat")
+        }
+    }
     private var online = false                                   // sudah "joined" di server
     private val links = HashMap<PeerConnection, String>()        // koneksi -> id peserta saat ini
     private val leaving = HashMap<String, Runnable>()            // nama -> batas tunggu
@@ -347,6 +355,12 @@ class VoiceSession(
         main.postDelayed(reconnect, if (retries == 1) 300L else 3000L)
     }
 
+    private fun stopWaiting() {
+        waiting = false
+        main.removeCallbacks(noAnswer)
+        Sound.ringStop()
+    }
+
     private fun parkedId(name: String) = "lama:$name"
 
     /** Pindahkan semua catatan seorang peserta ke id lain. */
@@ -474,6 +488,7 @@ class VoiceSession(
     }
 
     private fun teardown() {
+        stopWaiting()
         hideBubble()
         main.removeCallbacks(levelCheck)
         talking.clear()
@@ -693,7 +708,17 @@ class VoiceSession(
                 joinedOnce = true
                 retries = 0
                 status = "Terhubung ke room \"$roomCode\""
-                if (!rejoin) Sound.join()
+                if (!rejoin && present.isEmpty()) {
+                    // orang pertama di room: berdering sambil menunggu
+                    waiting = true
+                    Sound.ringStart()
+                    main.postDelayed(noAnswer, Sound.NO_ANSWER_MS)
+                } else if (!rejoin) {
+                    Sound.join()
+                } else if (present.isNotEmpty()) {
+                    stopWaiting()
+                }
+                if (waiting) status = "Memanggil… menunggu teman"
                 onChange()
             }
 
@@ -702,6 +727,10 @@ class VoiceSession(
                 val id = m.getString("id")
                 val name = m.getString("name")
                 if (name == myName && joinedOnce) return
+                if (waiting) {
+                    stopWaiting()
+                    status = "Terhubung ke room \"$roomCode\""
+                }
                 if (revive(name, id)) {
                     flush(id)
                 } else {

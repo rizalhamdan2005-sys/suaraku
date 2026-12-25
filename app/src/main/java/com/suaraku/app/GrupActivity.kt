@@ -23,7 +23,6 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -325,7 +324,7 @@ class GrupActivity : Activity() {
             if (!alive) changed = true
             alive
         }
-        if (changed) prefs().edit().putString("log", JSONArray(keep).toString()).apply()
+        if (changed) ChatStore.save(this, keep)
         keep
     }
 

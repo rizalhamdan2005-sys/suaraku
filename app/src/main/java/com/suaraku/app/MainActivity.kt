@@ -678,6 +678,7 @@ class MainActivity : Activity() {
 
     private fun changeName(name: String) {
         fun apply() {
+            ChatStore.rename(this, username, name)
             prefs.edit().putString("name", name).apply()
             showHome()
             render()

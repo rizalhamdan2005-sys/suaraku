@@ -107,11 +107,6 @@ object Account {
     /** Simpan akun ke HP dan gabungkan data dari server dengan data di HP. */
     fun signedIn(context: Context, reply: JSONObject) {
         val p = prefs(context)
-        // akun berbeda di HP yang sama: jangan perlihatkan chat akun sebelumnya
-        val previous = p.getString("name", "").orEmpty()
-        if (previous.isNotEmpty() && !previous.equals(reply.getString("name"), ignoreCase = true)) {
-            ChatStore.clear(context)
-        }
         val edit = p.edit()
             .putString("name", reply.getString("name"))
             .putString("token", reply.getString("token"))

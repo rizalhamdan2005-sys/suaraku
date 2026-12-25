@@ -74,19 +74,48 @@ object ChatStore {
 
     @Synchronized
     fun all(context: Context): List<JSONObject> {
-        val array = JSONArray(prefs(context).getString("log", "[]"))
+        val array = JSONArray(read(context))
         return List(array.length()) { array.getJSONObject(it) }
     }
 
+    /** Tiap akun punya riwayat sendiri di HP ini. */
+    private fun keyOf(name: String) = "log_" + name.lowercase()
+
+    private fun key(context: Context) = keyOf(
+        context.getSharedPreferences("suaraku", Context.MODE_PRIVATE).getString("name", "").orEmpty()
+    )
+
     @Synchronized
-    fun clear(context: Context) {
-        prefs(context).edit().remove("log").apply()
+    private fun read(context: Context): String {
+        val p = prefs(context)
+        val key = key(context)
+        // riwayat dari versi lama dipindahkan ke akun yang sedang masuk
+        val old = p.getString("log", null)
+        if (old != null) {
+            val edit = p.edit().remove("log")
+            if (!p.contains(key)) edit.putString(key, old)
+            edit.apply()
+        }
+        return p.getString(key, null) ?: "[]"
+    }
+
+    @Synchronized
+    fun save(context: Context, messages: List<JSONObject>) {
+        prefs(context).edit().putString(key(context), JSONArray(messages).toString()).apply()
+    }
+
+    /** Ganti username: riwayat ikut pindah. */
+    @Synchronized
+    fun rename(context: Context, from: String, to: String) {
+        val p = prefs(context)
+        if (keyOf(from) == keyOf(to)) return
+        val log = p.getString(keyOf(from), null) ?: return
+        p.edit().putString(keyOf(to), log).remove(keyOf(from)).apply()
     }
 
     @Synchronized
     fun add(context: Context, message: JSONObject) {
-        val last = (all(context) + message).takeLast(200)
-        prefs(context).edit().putString("log", JSONArray(last).toString()).apply()
+        save(context, (all(context) + message).takeLast(200))
     }
 }
 
@@ -158,6 +187,7 @@ class PushService : FirebaseMessagingService() {
             this, id, intent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+        manager.cancel(channel, id)
         manager.notify(
             channel, id,
             builder

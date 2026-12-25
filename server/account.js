@@ -8,6 +8,20 @@ const keyOf = (name) => "u_" + encodeURIComponent(name.toLowerCase());
 const DEV = "developer ryychi";
 const ONLINE_MS = 25000;
 
+// kode verifikasi: 8 karakter, tanpa huruf/angka yang mirip (O/0, I/1)
+const LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const cleanCode = (v) => String(v || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+function newCode() {
+  const raw = Array.from({ length: 8 }, () => LETTERS[crypto.randomInt(LETTERS.length)]).join("");
+  const codeSalt = crypto.randomBytes(16).toString("hex");
+  return { code: raw.slice(0, 4) + "-" + raw.slice(4), fields: { codeSalt, codeHash: scrypt(raw, codeSalt) } };
+}
+const newPasswordFields = (password) => {
+  if (password.length < 6) throw new Fail(400, "Sandi baru minimal 6 karakter");
+  const salt = crypto.randomBytes(16).toString("hex");
+  return { salt, hash: scrypt(password, salt) };
+};
+
 const cleanName = (v) => String(v || "").trim().slice(0, 20);
 
 const list = (v, max, length) =>
@@ -160,7 +174,8 @@ module.exports = function accounts(db, createToken) {
       if (password.length < 6) throw new Fail(400, "Sandi minimal 6 karakter");
       const salt = crypto.randomBytes(16).toString("hex");
       const token = crypto.randomBytes(32).toString("hex");
-      const account = { name, salt, hash: scrypt(password, salt), tokens: [sha(token)], data: cleanData(data) };
+      const recovery = newCode();
+      const account = { name, salt, hash: scrypt(password, salt), tokens: [sha(token)], data: cleanData(data), ...recovery.fields };
       await db.runTransaction(async (tx) => {
         const ref = col().doc(keyOf(name));
         if ((await tx.get(ref)).exists) throw new Fail(409, "Username sudah dipakai");
@@ -168,7 +183,7 @@ module.exports = function accounts(db, createToken) {
       });
       names.set(keyOf(name), name);
       await mark({ hidden: { [keyOf(name)]: false }, changed: Date.now() });
-      return { name, token, data: account.data };
+      return { name, token, data: account.data, code: recovery.code };
     },
 
     async login({ name, password }) {
@@ -185,8 +200,10 @@ module.exports = function accounts(db, createToken) {
           tx.update(ref, fails >= 5 ? { fails: 0, lockedUntil: Date.now() + 5 * 60000 } : { fails });
           return new Fail(403, "Sandi salah");
         }
-        tx.update(ref, { fails: 0, lockedUntil: 0, tokens: addToken(a, token) });
-        return { name: a.name, token, data: cleanData(a.data) };
+        // akun lama belum punya kode: buatkan sekarang
+        const recovery = a.codeHash ? null : newCode();
+        tx.update(ref, { fails: 0, lockedUntil: 0, tokens: addToken(a, token), ...(recovery && recovery.fields) });
+        return { name: a.name, token, data: cleanData(a.data), ...(recovery && { code: recovery.code }) };
       });
       // dikembalikan (bukan dilempar) supaya hitungan salah sandi tetap tersimpan
       if (result instanceof Fail) throw result;
@@ -198,6 +215,51 @@ module.exports = function accounts(db, createToken) {
     async rtoken({ name, token }) {
       await allow(name, token);
       return { rtToken: await createToken(uidOf(name)) };
+    },
+
+    // lupa sandi: cukup username, kode verifikasi, dan sandi baru
+    async recover({ name, code, newPassword }) {
+      const fields = newPasswordFields(newPassword);
+      const token = crypto.randomBytes(32).toString("hex");
+      const result = await db.runTransaction(async (tx) => {
+        const ref = col().doc(keyOf(name));
+        const doc = await tx.get(ref);
+        if (!doc.exists) return new Fail(404, "Akun tidak ditemukan");
+        const a = doc.data();
+        if ((a.codeLockedUntil || 0) > Date.now()) return new Fail(429, "Terlalu sering salah, coba 15 menit lagi");
+        if (!a.codeHash || scrypt(cleanCode(code), a.codeSalt) !== a.codeHash) {
+          const codeFails = (a.codeFails || 0) + 1;
+          tx.update(ref, codeFails >= 5 ? { codeFails: 0, codeLockedUntil: Date.now() + 15 * 60000 } : { codeFails });
+          return new Fail(403, "Verifikasi gagal. Masukkan kode verifikasi dengan benar");
+        }
+        tx.update(ref, { ...fields, tokens: [sha(token)], fails: 0, lockedUntil: 0, codeFails: 0, codeLockedUntil: 0 });
+        return { name: a.name, token, data: cleanData(a.data) };
+      });
+      if (result instanceof Fail) throw result;
+      await mark({ hidden: { [keyOf(name)]: false } });
+      return result;
+    },
+
+    // ganti sandi dari Profil, tanpa kode verifikasi
+    async password({ name, token, password, newPassword }) {
+      const fields = newPasswordFields(newPassword);
+      await db.runTransaction(async (tx) => {
+        const { ref, account } = await owned(tx, name, token);
+        if (scrypt(password, account.salt) !== account.hash) throw new Fail(403, "Sandi lama salah");
+        tx.update(ref, { ...fields, tokens: [sha(String(token))] });
+      });
+      return { ok: true };
+    },
+
+    // kode hilang: buat kode baru selagi masih masuk
+    async newcode({ name, token, password }) {
+      const recovery = newCode();
+      await db.runTransaction(async (tx) => {
+        const { ref, account } = await owned(tx, name, token);
+        if (scrypt(password, account.salt) !== account.hash) throw new Fail(403, "Sandi salah");
+        tx.update(ref, { ...recovery.fields, codeFails: 0, codeLockedUntil: 0 });
+      });
+      return { code: recovery.code };
     },
 
     async save({ name, token, data }) {
@@ -266,7 +328,7 @@ module.exports = function accounts(db, createToken) {
     const name = cleanName(msg.name);
     checked.clear(); // keluar, ganti nama, atau hapus anggota bisa mencabut token
     if (!action || !name) throw new Fail(400, "Data kurang");
-    return action({ ...msg, name, newName: cleanName(msg.newName), target: cleanName(msg.target), password: String(msg.password || "").slice(0, 100) });
+    return action({ ...msg, name, newName: cleanName(msg.newName), target: cleanName(msg.target), password: String(msg.password || "").slice(0, 100), newPassword: String(msg.newPassword || "").slice(0, 100) });
   }
 
   // ---- pesan suara Royal Squad dan grup, disimpan 7 hari ----

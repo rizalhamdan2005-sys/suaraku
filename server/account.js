@@ -35,12 +35,15 @@ module.exports = function accounts(db, createToken) {
   const mark = (change) => state().set(change, { merge: true });
   let names = new Map(); // key -> nama, cache daftar anggota
   let loadedAt = 0;
+  let version = 0; // versi daftar anggota yang ada di cache
 
-  async function members() {
-    if (Date.now() - loadedAt > 5 * 60000) {
+  // changed = versi di dokumen state; berubah kalau ada akun baru atau ganti nama
+  async function members(changed = 0) {
+    if (changed !== version || Date.now() - loadedAt > 5 * 60000) {
       const snap = await col().select("name").limit(200).get();
       names = new Map(snap.docs.map((d) => [d.id, d.get("name")]));
       loadedAt = Date.now();
+      version = changed;
     }
     return names;
   }
@@ -68,13 +71,13 @@ module.exports = function accounts(db, createToken) {
   async function beat(name, token, offline, live) {
     const me = keyOf(name);
     const doc = await state().get();
-    const { seen = {}, hidden = {} } = doc.data() || {};
+    const { seen = {}, hidden = {}, changed = 0 } = doc.data() || {};
     const kicked = !!hidden[me];
     if (!kicked) {
       await verify(name, token);
       if (live) {
         delete seen[me];
-        const known = await members();
+        const known = await members(changed);
         if (!known.has(me)) known.set(me, name);
       } else {
         seen[me] = { name, time: offline ? 0 : Date.now() };
@@ -82,7 +85,7 @@ module.exports = function accounts(db, createToken) {
       }
     }
     const online = (key) => !!seen[key] && Date.now() - seen[key].time < ONLINE_MS;
-    const all = new Map(await members());
+    const all = new Map(await members(changed));
     // akun yang baru daftar bisa belum ada di cache
     for (const key of Object.keys(seen)) if (!all.has(key) && online(key)) all.set(key, seen[key].name);
     const dev = me === keyOf(DEV);
@@ -118,7 +121,7 @@ module.exports = function accounts(db, createToken) {
         tx.set(ref, account);
       });
       names.set(keyOf(name), name);
-      await mark({ hidden: { [keyOf(name)]: false } });
+      await mark({ hidden: { [keyOf(name)]: false }, changed: Date.now() });
       return { name, token, data: account.data };
     },
 
@@ -203,6 +206,7 @@ module.exports = function accounts(db, createToken) {
       names.delete(keyOf(name));
       names.set(keyOf(newName), newName);
       if (keyOf(newName) !== keyOf(name)) await mark({ seen: { [keyOf(name)]: { name, time: 0 } } });
+      await mark({ changed: Date.now() });
       return { name: newName };
     },
   };

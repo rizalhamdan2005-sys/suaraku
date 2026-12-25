@@ -56,7 +56,7 @@ function online(req, res) {
     if (!name) return json(res, 400, { error: "Data kurang" });
     if (!account) return json(res, 503, { error: "Server akun belum siap" });
     try {
-      json(res, 200, await account.beat(name, msg.token, msg.offline === true));
+      json(res, 200, await account.beat(name, msg.token, msg.offline === true, msg.rt === true));
     } catch (e) {
       if (e.code === 401) return json(res, 401, { error: e.message });
       console.error("Status online gagal:", e.message);
@@ -121,7 +121,8 @@ try {
     initializeApp({ credential: cert(JSON.parse(key)) });
     messaging = getMessaging();
     const { getFirestore } = require("firebase-admin/firestore");
-    account = require("./account")(getFirestore());
+    const { getAuth } = require("firebase-admin/auth");
+    account = require("./account")(getFirestore(), (uid) => getAuth().createCustomToken(uid));
   } else {
     console.log("FIREBASE_SERVICE_ACCOUNT belum diisi, notifikasi mati");
   }

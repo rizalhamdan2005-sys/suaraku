@@ -25,7 +25,10 @@ class Fail extends Error {
   }
 }
 
-module.exports = function accounts(db) {
+// id Firebase untuk status real-time; harus sama dengan Live.uid() di aplikasi
+const uidOf = (name) => "u" + Buffer.from(name.toLowerCase(), "utf8").toString("base64url");
+
+module.exports = function accounts(db, createToken) {
   const col = () => db.collection("accounts");
   // satu dokumen untuk status online dan daftar yang dihapus, sama untuk semua instance server
   const state = () => db.collection("state").doc("presence");
@@ -61,15 +64,22 @@ module.exports = function accounts(db) {
     await verify(name, token);
   }
 
-  async function beat(name, token, offline) {
+  // live = HP sudah melapor lewat Realtime Database, jadi Firestore tidak perlu ditulisi
+  async function beat(name, token, offline, live) {
     const me = keyOf(name);
     const doc = await state().get();
     const { seen = {}, hidden = {} } = doc.data() || {};
     const kicked = !!hidden[me];
     if (!kicked) {
       await verify(name, token);
-      seen[me] = { name, time: offline ? 0 : Date.now() };
-      await mark({ seen: { [me]: seen[me] } });
+      if (live) {
+        delete seen[me];
+        const known = await members();
+        if (!known.has(me)) known.set(me, name);
+      } else {
+        seen[me] = { name, time: offline ? 0 : Date.now() };
+        await mark({ seen: { [me]: seen[me] } });
+      }
     }
     const online = (key) => !!seen[key] && Date.now() - seen[key].time < ONLINE_MS;
     const all = new Map(await members());
@@ -133,6 +143,12 @@ module.exports = function accounts(db) {
       if (result instanceof Fail) throw result;
       await mark({ hidden: { [keyOf(name)]: false } });
       return result;
+    },
+
+    // tiket masuk Realtime Database, hanya untuk pemilik sesi yang sah
+    async rtoken({ name, token }) {
+      await allow(name, token);
+      return { rtToken: await createToken(uidOf(name)) };
     },
 
     async save({ name, token, data }) {

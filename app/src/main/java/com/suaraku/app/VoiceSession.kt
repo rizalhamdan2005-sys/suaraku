@@ -290,7 +290,8 @@ class VoiceSession(
         ws = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 webSocket.send(
-                    JSONObject().put("type", "join").put("room", roomCode).put("name", myName).toString()
+                    JSONObject().put("type", "join").put("room", roomCode).put("name", myName)
+                        .put("rejoin", joinedOnce).toString()
                 )
             }
 

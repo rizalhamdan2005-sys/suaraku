@@ -76,11 +76,13 @@ class MainActivity : Activity() {
         val code = intent.getStringExtra("room") ?: return
         if (!::roomInput.isInitialized || VoiceService.session?.active == true) return
         val video = intent.getBooleanExtra("video", false)
+        val answer = intent.getBooleanExtra("answer", false)
+        intent.removeExtra("answer")
         intent.removeExtra("room")
         intent.removeExtra("video")
         roomInput.setText(code)
         openTab(0)
-        if (video) openVideo()
+        if (video) openVideo() else if (answer) onJoinClicked()
     }
 
     override fun onStart() {

@@ -170,17 +170,18 @@ function topic(room) {
   return "room_" + room.trim().toLowerCase().slice(0, 40).replace(/[^a-z0-9_-]/g, "_");
 }
 
-function notifyRoom(fullRoom, name) {
+// ring = orang pertama di room, jadi HP teman boleh berdering
+function notifyRoom(fullRoom, name, ring) {
   if (!messaging) return;
   const video = fullRoom.startsWith("video-");
   const room = video ? fullRoom.slice(6) : fullRoom;
   const key = fullRoom + "|" + name;
-  if (Date.now() - (lastNotif.get(key) || 0) < 60000) return; // anti spam saat sambung ulang
+  if (Date.now() - (lastNotif.get(key) || 0) < (ring ? 10000 : 60000)) return; // anti spam
   lastNotif.set(key, Date.now());
   messaging
     .send({
       topic: topic(room),
-      data: { room, name, kind: video ? "video" : "voice" },
+      data: { room, name, kind: video ? "video" : "voice", ring: ring ? "1" : "0", time: String(Date.now()) },
       android: { priority: "high", ttl: 60000 },
     })
     .catch((e) => console.error("Notif gagal:", e.message));
@@ -230,7 +231,7 @@ wss.on("connection", (ws) => {
       ws.meta = { room, id };
 
       send(ws, { type: "joined", id, peers });
-      notifyRoom(room, name);
+      if (msg.rejoin !== true) notifyRoom(room, name, peers.length === 0);
       for (const [pid, m] of members) {
         if (pid !== id) send(m.ws, { type: "peer-joined", id, name });
       }

@@ -296,7 +296,8 @@ class VideoActivity : Activity() {
     private fun connect() {
         ws = client.newWebSocket(Request.Builder().url(server).build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                webSocket.send(JSONObject().put("type", "join").put("room", room).put("name", myName).toString())
+                webSocket.send(JSONObject().put("type", "join").put("room", room).put("name", myName)
+                    .put("rejoin", joinedOnce).toString())
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {

@@ -139,6 +139,15 @@ class PushService : FirebaseMessagingService() {
         val room = message.data["room"] ?: return
         val name = message.data["name"] ?: "Teman"
         val video = message.data["kind"] == "video"
+        if (message.data["ring"] == "1") {
+            val mine = getSharedPreferences("suaraku", MODE_PRIVATE).getString("name", "").orEmpty()
+            val sent = message.data["time"]?.toLongOrNull() ?: System.currentTimeMillis()
+            val left = (Sound.NO_ANSWER_MS - (System.currentTimeMillis() - sent)).coerceAtMost(Sound.NO_ANSWER_MS)
+            if (!name.equals(mine, ignoreCase = true) && left > 3000) {
+                IncomingCall.show(this, room, name, video, left)
+            }
+            return
+        }
         val intent = Intent(this, MainActivity::class.java).putExtra("room", room).putExtra("video", video)
         show(
             "ajakan", "Ajakan mabar", room.hashCode(), intent,

@@ -203,11 +203,13 @@ class GrupActivity : Activity() {
         ChatStore.visible = true
         ChatStore.openGroup = group
         main.post(tick)
+        if (group.isNotEmpty()) main.post(checkGroup)
     }
 
     override fun onPause() {
         ChatStore.visible = false
         main.removeCallbacks(tick)
+        main.removeCallbacks(checkGroup)
         stopRecording(false)
         VoicePlayer.release()
         super.onPause()
@@ -250,6 +252,22 @@ class GrupActivity : Activity() {
     )
 
     // ---------------------------------------------------------------- daftar grup
+
+    /** Grup bisa dihapus saat layarnya masih terbuka: cek berkala, lalu balik ke Royal Squad. */
+    private val checkGroup: Runnable = object : Runnable {
+        override fun run() {
+            post("group", request().put("action", "list")) { code, reply ->
+                if (code != 200 || isFinishing || !ChatStore.visible || ChatStore.openGroup != group) return@post
+                val list = reply.optJSONArray("groups") ?: return@post
+                if ((0 until list.length()).none { list.getJSONObject(it).optString("id") == group }) {
+                    toast("Grup sudah dihapus")
+                    ChatStore.save(this@GrupActivity, emptyList(), group)
+                    open("", "")
+                }
+            }
+            main.postDelayed(this, 8000)
+        }
+    }
 
     private fun open(id: String, name: String) {
         if (id == group) return

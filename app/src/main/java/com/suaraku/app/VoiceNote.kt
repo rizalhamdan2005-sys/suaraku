@@ -30,8 +30,11 @@ object VoicePlayer {
 
     fun progress(of: File): Float {
         val p = player ?: return 0f
-        if (of != file || p.duration <= 0) return 0f
-        return p.currentPosition.toFloat() / p.duration
+        return try {
+            if (of != file || p.duration <= 0) 0f else p.currentPosition.toFloat() / p.duration
+        } catch (_: Exception) {
+            0f
+        }
     }
 
     fun toggle(context: Context, target: File) {
@@ -45,7 +48,8 @@ object VoicePlayer {
             file = target
             player = MediaPlayer().apply {
                 setDataSource(target.absolutePath)
-                setOnCompletionListener { release() }
+                // harus release() milik VoicePlayer; release() saja = MediaPlayer, lalu crash
+                setOnCompletionListener { this@VoicePlayer.release() }
                 prepare()
                 start(this)
             }

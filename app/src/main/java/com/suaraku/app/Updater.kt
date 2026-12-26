@@ -54,7 +54,9 @@ object Updater {
                 }
             }
             val limit = System.currentTimeMillis() - 3 * 24 * 60 * 60 * 1000L
-            File(context.cacheDir, "chat").listFiles()?.forEach {
+            val old = File(context.cacheDir, "chat").listFiles().orEmpty().toList() +
+                File(context.cacheDir, "vn").listFiles().orEmpty().toList()
+            old.forEach {
                 if (it.lastModified() < limit) it.delete()
             }
         } catch (_: Exception) {

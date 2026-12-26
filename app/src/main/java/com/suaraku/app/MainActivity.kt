@@ -63,12 +63,14 @@ class MainActivity : Activity() {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 3)
         }
         openInvite()
+        CrashLog.show(this)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         openInvite()
+        CrashLog.show(this)
     }
 
     /** Dibuka dari notifikasi ajakan: isi kode room otomatis. */
@@ -76,11 +78,13 @@ class MainActivity : Activity() {
         val code = intent.getStringExtra("room") ?: return
         if (!::roomInput.isInitialized || VoiceService.session?.active == true) return
         val video = intent.getBooleanExtra("video", false)
+        val answer = intent.getBooleanExtra("answer", false)
+        intent.removeExtra("answer")
         intent.removeExtra("room")
         intent.removeExtra("video")
         roomInput.setText(code)
         openTab(0)
-        if (video) openVideo()
+        if (video) openVideo() else if (answer) onJoinClicked()
     }
 
     override fun onStart() {
@@ -164,6 +168,7 @@ class MainActivity : Activity() {
                 login.isEnabled = true
                 register.isEnabled = true
                 if (code == 200) {
+                    keepCode(reply)
                     Account.signedIn(this, reply)
                     Presence.send() // langsung ambil daftar anggota setelah masuk
                     showHome()
@@ -178,7 +183,10 @@ class MainActivity : Activity() {
         register.setOnClickListener { submit("register") }
         card.addView(login, params(18))
         card.addView(register, params(10))
-        card.addView(text("Catat sandimu, belum bisa direset.", 12f, "#BFB3D9"), params(10, -2))
+        val forgot = purpleButton("Lupa sandi?")
+        forgot.setOnClickListener { forgotPassword(input.text.toString().trim()) }
+        card.addView(forgot, params(10))
+        card.addView(text("Sandi dan kode verifikasi jangan sampai lupa ya.", 12f, "#BFB3D9"), params(10, -2))
         root.addView(card, params(0, -2))
         show(root)
     }
@@ -303,6 +311,12 @@ class MainActivity : Activity() {
         }
         account.addView(text("👑 $username", 22f, "#FFE9A3"), 0)
         account.addView(bubbleButton, 1, params(14))
+        val secret = purpleButton("🔑 Ganti sandi")
+        secret.setOnClickListener { changePassword() }
+        account.addView(secret, params(14))
+        val another = purpleButton("🛡️ Buat kode verifikasi baru")
+        another.setOnClickListener { newVerificationCode() }
+        account.addView(another, params(14))
         val signOut = purpleButton("🚪 Keluar akun")
         signOut.setOnClickListener {
             AlertDialog.Builder(this, R.style.RedDialog)
@@ -331,6 +345,25 @@ class MainActivity : Activity() {
         renderGames()
         pages = listOf(home, View(this), favorite, account, View(this), games)
         showWithNav(root)
+        showCode()
+        ensureCode()
+    }
+
+    /** Akun lama yang belum punya kode verifikasi dibuatkan sekali. */
+    private fun ensureCode() {
+        val name = username
+        val done = "hascode@" + name.lowercase()
+        if (prefs.getBoolean(done, false) || Account.token(this).isEmpty()) return
+        val body = JSONObject().put("action", "ensurecode").put("name", name).put("token", Account.token(this))
+        Account.call(body) { status, reply ->
+            if (status != 200) return@call
+            prefs.edit().putBoolean(done, true).apply()
+            val code = reply.optString("code")
+            if (code.isNotEmpty()) {
+                prefs.edit().putString("code@" + name.lowercase(), code).apply()
+                if (!isFinishing && username == name) showCode()
+            }
+        }
     }
 
     private fun showWithNav(root: View) {
@@ -675,6 +708,135 @@ class MainActivity : Activity() {
             }
             .setNegativeButton("Batal", null)
             .show()
+    }
+
+    /** Simpan sementara sampai pengguna menekan "Sudah disimpan", supaya tidak hilang. */
+    private fun keepCode(reply: JSONObject) {
+        val code = reply.optString("code")
+        if (code.isNotEmpty()) {
+            prefs.edit().putString("code@" + reply.optString("name").lowercase(), code).apply()
+        }
+    }
+
+    private var codeDialog: AlertDialog? = null
+
+    private fun showCode() {
+        val key = "code@" + username.lowercase()
+        val code = prefs.getString(key, null) ?: return
+        if (codeDialog?.isShowing == true) return
+        val dialog = AlertDialog.Builder(this, R.style.RedDialog)
+            .setTitle("Simpan kode verifikasimu")
+            .setMessage(
+                "Kode: $code\n\nSandi dan kode verifikasi jangan sampai lupa ya, soalnya kode ini " +
+                    "dipakai untuk mengganti sandi kalau kamu lupa. Screenshot atau catat, " +
+                    "dan jangan kasih ke siapa pun."
+            )
+            .setPositiveButton("Sudah disimpan") { _, _ -> prefs.edit().remove(key).apply() }
+            .setNeutralButton("Salin", null)
+            .setCancelable(false)
+            .show()
+        // "Salin" tidak menutup jendela
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+            val board = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            board.setPrimaryClip(android.content.ClipData.newPlainText("Kode verifikasi", code))
+            toast("Kode disalin")
+        }
+        codeDialog = dialog
+    }
+
+    private fun secretField(hintText: String) = EditText(this).apply {
+        hint = hintText
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        filters = arrayOf(InputFilter.LengthFilter(100))
+    }
+
+    /** Jendela isian yang tetap terbuka kalau gagal. */
+    private fun ask(title: String, fields: List<EditText>, send: (Button, () -> Unit) -> Unit) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+            fields.forEach { addView(it) }
+        }
+        val dialog = AlertDialog.Builder(this, R.style.RedDialog)
+            .setTitle(title)
+            .setView(box)
+            .setPositiveButton("Kirim", null)
+            .setNegativeButton("Batal", null)
+            .show()
+        val button = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+        button.setOnClickListener { send(button) { dialog.dismiss() } }
+    }
+
+    private fun request(body: JSONObject, button: Button, ok: (JSONObject) -> Unit) {
+        button.isEnabled = false
+        Account.call(body) { code, reply ->
+            button.isEnabled = true
+            if (code == 200) ok(reply)
+            else toast(reply.optString("error").ifEmpty { "Server belum bisa dihubungi" })
+        }
+    }
+
+    private fun forgotPassword(typed: String) {
+        val name = EditText(this).apply {
+            hint = "Username"
+            setSingleLine()
+            setText(typed)
+        }
+        val code = EditText(this).apply {
+            hint = "Kode verifikasi"
+            setSingleLine()
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+        }
+        val fresh = secretField("Sandi baru (minimal 6)")
+        ask("Lupa sandi", listOf(name, code, fresh)) { button, close ->
+            if (name.text.isBlank() || code.text.isBlank() || fresh.text.length < 6) {
+                toast("Isi semua, sandi baru minimal 6 karakter")
+            } else {
+                val body = JSONObject().put("action", "recover").put("name", name.text.toString().trim())
+                    .put("code", code.text.toString()).put("newPassword", fresh.text.toString())
+                request(body, button) { reply ->
+                    close()
+                    keepCode(reply)
+                    Account.signedIn(this, reply)
+                    Presence.send()
+                    showHome()
+                    render()
+                    Push.sync(this, favorites())
+                    toast("Sandi berhasil diganti")
+                }
+            }
+        }
+    }
+
+    private fun changePassword() {
+        val old = secretField("Sandi lama")
+        val fresh = secretField("Sandi baru (minimal 6)")
+        ask("Ganti sandi", listOf(old, fresh)) { button, close ->
+            if (fresh.text.length < 6) {
+                toast("Sandi baru minimal 6 karakter")
+            } else {
+                val body = JSONObject().put("action", "password").put("name", username)
+                    .put("token", Account.token(this))
+                    .put("password", old.text.toString()).put("newPassword", fresh.text.toString())
+                request(body, button) {
+                    close()
+                    toast("Sandi sudah diganti")
+                }
+            }
+        }
+    }
+
+    private fun newVerificationCode() {
+        val secret = secretField("Sandi kamu")
+        ask("Kode verifikasi baru", listOf(secret)) { button, close ->
+            val body = JSONObject().put("action", "newcode").put("name", username)
+                .put("token", Account.token(this)).put("password", secret.text.toString())
+            request(body, button) { reply ->
+                close()
+                prefs.edit().putString("code@" + username.lowercase(), reply.optString("code")).apply()
+                showCode()
+            }
+        }
     }
 
     private fun changeName(name: String) {

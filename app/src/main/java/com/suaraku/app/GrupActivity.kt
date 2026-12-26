@@ -1,7 +1,16 @@
 package com.suaraku.app
 
+import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.MediaRecorder
+import android.os.Build
+import android.text.Editable
+import android.text.TextWatcher
+import android.util.Base64
+import java.io.File
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Shader
@@ -41,6 +50,14 @@ class GrupActivity : Activity() {
     private lateinit var banner: TextView
     private var bannerTimer = -1L
     private lateinit var online: TextView
+    private var group = ""          // kosong = Royal Squad
+    private var groupName = ""
+    private lateinit var cancel: TextView
+    private var recorder: MediaRecorder? = null
+    private var recordFile: File? = null
+    private var recordStart = 0L
+    private var mutedForRecord = false
+    private var downloads = 0       // naik tiap unduhan selesai, supaya digambar ulang
 
     private val day = 24L * 60 * 60 * 1000
     private val timerNames = arrayOf("Mati", "24 jam", "7 hari", "90 hari")
@@ -75,6 +92,8 @@ class GrupActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Push.joinGroup()
+        group = intent.getStringExtra("group").orEmpty()
+        groupName = intent.getStringExtra("groupName").orEmpty()
         window.statusBarColor = Color.parseColor("#140E24")
         window.navigationBarColor = Color.parseColor("#07060D")
 
@@ -92,7 +111,9 @@ class GrupActivity : Activity() {
             setOnClickListener { finish() }
         }, LinearLayout.LayoutParams(dp(40), dp(44)))
         val names = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        names.addView(label("✦ ROYAL SQUAD ✦", 19f, "#E6C068").apply {
+        names.addView(label(if (group.isEmpty()) "✦ ROYAL SQUAD ✦" else "✦ $groupName ✦", 17f, "#E6C068").apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
             setTypeface(Typeface.SERIF, Typeface.BOLD)
             letterSpacing = 0.08f
             paint.shader = LinearGradient(
@@ -109,7 +130,13 @@ class GrupActivity : Activity() {
         header.addView(NeonButton(this).apply {
             contentDescription = "Anggota grup"
             setOnClickListener { showMembers() }
-        }, LinearLayout.LayoutParams(dp(92), dp(40)).apply { marginEnd = dp(8) })
+        }, LinearLayout.LayoutParams(dp(80), dp(40)).apply { marginEnd = dp(6) })
+        header.addView(label("☰", 18f, "#E6C068").apply {
+            gravity = Gravity.CENTER
+            contentDescription = "Daftar grup"
+            background = shape("#1C1530", "#1C1530", 20, "#66E6C068")
+            setOnClickListener { showGroups() }
+        }, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(6) })
         header.addView(label("⏱", 18f, "#E6C068").apply {
             gravity = Gravity.CENTER
             background = shape("#1C1530", "#1C1530", 20, "#66E6C068")
@@ -148,8 +175,20 @@ class GrupActivity : Activity() {
             background = shape("#1C1530", "#1C1530", 24, "#44E6C068")
             setPadding(dp(18), dp(12), dp(18), dp(12))
         }
+        cancel = label("✕", 20f, "#FF6B7A").apply {
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            contentDescription = "Batal rekam"
+            setOnClickListener { stopRecording(false) }
+        }
+        bar.addView(cancel, LinearLayout.LayoutParams(dp(40), dp(48)))
         bar.addView(input, LinearLayout.LayoutParams(0, -2, 1f))
-        send = label("➤", 19f, "#1A1029").apply {
+        input.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) = updateSendIcon()
+            override fun afterTextChanged(t: Editable?) {}
+        })
+        send = label("🎤", 19f, "#1A1029").apply {
             gravity = Gravity.CENTER
             background = shape("#C9962E", "#FFE9A3", 24)
             setOnClickListener { onSend() }
@@ -162,17 +201,299 @@ class GrupActivity : Activity() {
     override fun onResume() {
         super.onResume()
         ChatStore.visible = true
+        ChatStore.openGroup = group
         main.post(tick)
+        if (group.isNotEmpty()) main.post(checkGroup)
     }
 
     override fun onPause() {
         ChatStore.visible = false
         main.removeCallbacks(tick)
+        main.removeCallbacks(checkGroup)
+        stopRecording(false)
+        VoicePlayer.release()
         super.onPause()
     }
 
     private fun myName() =
         getSharedPreferences("suaraku", MODE_PRIVATE).getString("name", "").orEmpty().ifEmpty { "Tamu" }
+
+    // ---------------------------------------------------------------- permintaan ke server
+
+    private fun request() = JSONObject().put("name", myName()).put("token", Account.token(this))
+
+    private fun post(path: String, body: JSONObject, done: (Int, JSONObject) -> Unit) {
+        Thread {
+            var code = 0
+            var reply = JSONObject()
+            try {
+                val c = URL("https://suaraku-beta.vercel.app/$path").openConnection() as HttpURLConnection
+                c.requestMethod = "POST"
+                c.connectTimeout = 10000
+                c.readTimeout = 30000
+                c.doOutput = true
+                c.setRequestProperty("Content-Type", "application/json")
+                c.outputStream.use { it.write(body.toString().toByteArray()) }
+                code = c.responseCode
+                val stream = if (code < 400) c.inputStream else c.errorStream
+                reply = JSONObject(stream.bufferedReader().use { it.readText() })
+            } catch (_: Exception) {
+                if (code == 200) code = 0
+            }
+            main.post { done(code, reply) }
+        }.start()
+    }
+
+    private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+
+    private fun fail(code: Int, reply: JSONObject) = toast(
+        if (code == 401) "Sesi habis, keluar akun lalu masuk lagi"
+        else reply.optString("error").ifEmpty { "Gagal, coba lagi" }
+    )
+
+    // ---------------------------------------------------------------- daftar grup
+
+    /** Grup bisa dihapus saat layarnya masih terbuka: cek berkala, lalu balik ke Royal Squad. */
+    private val checkGroup: Runnable = object : Runnable {
+        override fun run() {
+            post("group", request().put("action", "list")) { code, reply ->
+                if (code != 200 || isFinishing || !ChatStore.visible || ChatStore.openGroup != group) return@post
+                val list = reply.optJSONArray("groups") ?: return@post
+                if ((0 until list.length()).none { list.getJSONObject(it).optString("id") == group }) {
+                    toast("Grup sudah dihapus")
+                    ChatStore.save(this@GrupActivity, emptyList(), group)
+                    open("", "")
+                }
+            }
+            main.postDelayed(this, 8000)
+        }
+    }
+
+    private fun open(id: String, name: String) {
+        if (id == group) return
+        startActivity(Intent(this, GrupActivity::class.java).putExtra("group", id).putExtra("groupName", name))
+        finish()
+    }
+
+    private fun showGroups() {
+        post("group", request().put("action", "list")) { code, reply ->
+            if (isFinishing) return@post
+            if (code != 200) return@post fail(code, reply)
+            val rows = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(20), dp(8), dp(20), dp(8))
+            }
+            val dialog = AlertDialog.Builder(this, R.style.RedDialog)
+                .setTitle("Pilih grup")
+                .setView(ScrollView(this).apply { addView(rows) })
+                .setPositiveButton("+ Grup baru") { _, _ -> newGroup() }
+                .setNegativeButton("Tutup", null)
+                .create()
+            fun row(id: String, name: String, canDelete: Boolean) {
+                val line = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+                line.addView(label((if (id == group) "● " else "") + name, 16f, "#FFFFFF").apply {
+                    setPadding(0, dp(12), 0, dp(12))
+                    setOnClickListener {
+                        dialog.dismiss()
+                        open(id, name)
+                    }
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+                if (canDelete) line.addView(label("Hapus", 13f, "#FFD777").apply {
+                    setPadding(dp(14), dp(12), 0, dp(12))
+                    setOnClickListener {
+                        dialog.dismiss()
+                        confirmDelete(id, name)
+                    }
+                })
+                rows.addView(line)
+            }
+            row("", "✦ Royal Squad", false)
+            val list = reply.getJSONArray("groups")
+            for (i in 0 until list.length()) {
+                val g = list.getJSONObject(i)
+                row(g.getString("id"), g.getString("name"), g.optBoolean("canDelete"))
+            }
+            dialog.show()
+        }
+    }
+
+    private fun newGroup() {
+        val field = EditText(this).apply {
+            hint = "Nama grup"
+            filters = arrayOf(InputFilter.LengthFilter(30))
+            setTextColor(Color.WHITE)
+        }
+        AlertDialog.Builder(this, R.style.RedDialog)
+            .setTitle("Grup baru")
+            .setView(field)
+            .setPositiveButton("Buat") { _, _ ->
+                val title = field.text.toString().trim()
+                if (title.isNotEmpty()) {
+                    post("group", request().put("action", "add").put("title", title)) { code, reply ->
+                        if (code == 200) showGroups() else fail(code, reply)
+                    }
+                }
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun confirmDelete(id: String, name: String) {
+        AlertDialog.Builder(this, R.style.RedDialog)
+            .setTitle("Hapus grup $name?")
+            .setMessage("Grup hilang untuk semua orang.")
+            .setPositiveButton("Hapus") { _, _ ->
+                post("group", request().put("action", "del").put("id", id)) { code, reply ->
+                    if (code != 200) fail(code, reply) else if (id == group) open("", "") else toast("Grup dihapus")
+                }
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    // ---------------------------------------------------------------- pesan suara
+
+    private fun voiceFile(id: String) =
+        File(File(cacheDir, "vn").apply { mkdirs() }, id.filter { it.isLetterOrDigit() } + ".m4a")
+
+    private fun updateSendIcon() {
+        send.text = if (recorder != null || input.text.isNotBlank()) "➤" else "🎤"
+    }
+
+    private fun showRecording() {
+        if (recorder == null) return
+        val seconds = (System.currentTimeMillis() - recordStart) / 1000
+        input.hint = "🔴 Merekam %d:%02d".format(seconds / 60, seconds % 60)
+        if (seconds >= 60) stopRecording(true)
+    }
+
+    override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(code, permissions, results)
+        if (code == 5 && results.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            toast("Ketuk mic lagi untuk merekam")
+        }
+    }
+
+    private fun startRecording() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 5)
+            return
+        }
+        VoicePlayer.release()
+        try {
+            val file = File.createTempFile("rekam", ".m4a", cacheDir)
+            @Suppress("DEPRECATION")
+            val r = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(this) else MediaRecorder()
+            recorder = r
+            recordFile = file
+            // selama merekam, mic di room dimatikan dulu
+            VoiceService.session?.takeIf { it.active && !it.muted }?.let {
+                it.toggleMute()
+                mutedForRecord = true
+            }
+            r.setAudioSource(MediaRecorder.AudioSource.MIC)
+            r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            r.setAudioSamplingRate(16000)
+            r.setAudioEncodingBitRate(32000)
+            r.setOutputFile(file.absolutePath)
+            r.prepare()
+            r.start()
+            recordStart = System.currentTimeMillis()
+            cancel.visibility = View.VISIBLE
+            input.isEnabled = false
+            updateSendIcon()
+            showRecording()
+        } catch (_: Exception) {
+            stopRecording(false)
+            toast("Tidak bisa merekam")
+        }
+    }
+
+    private fun stopRecording(keep: Boolean) {
+        val r = recorder ?: return
+        recorder = null
+        var ok = keep
+        try {
+            r.stop()
+        } catch (_: Exception) {
+            ok = false
+        }
+        r.release()
+        if (mutedForRecord) {
+            mutedForRecord = false
+            VoiceService.session?.takeIf { it.muted }?.toggleMute()
+        }
+        cancel.visibility = View.GONE
+        input.isEnabled = true
+        input.hint = "Tulis pesan…"
+        updateSendIcon()
+        val file = recordFile ?: return
+        recordFile = null
+        val length = System.currentTimeMillis() - recordStart
+        if (!ok || length < 700) {
+            file.delete()
+            return
+        }
+        val body = request()
+            .put("action", "send")
+            .put("group", group)
+            .put("sender", ChatStore.myId(this))
+            .put("seconds", (length / 1000).coerceIn(1, 60))
+            .put("data", Base64.encodeToString(file.readBytes(), Base64.NO_WRAP))
+        toast("Mengirim pesan suara…")
+        post("voice", body) { code, reply ->
+            if (code == 200) {
+                file.renameTo(voiceFile(reply.optString("id")))
+                downloads++
+            } else {
+                file.delete()
+                fail(code, reply)
+            }
+        }
+    }
+
+    private fun addVoice(m: JSONObject, mine: Boolean, time: String) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background =
+                if (mine) shape("#5B3696", "#3B1F6B", 18)
+                else shape("#1C1530", "#1C1530", 18, "#44E6C068")
+            setPadding(dp(14), dp(9), dp(14), dp(9))
+        }
+        if (!mine) box.addView(label(m.optString("name"), 12f, "#E6C068"), LinearLayout.LayoutParams(-2, -2))
+        val id = m.optString("voice")
+        val file = voiceFile(id)
+        if (file.exists()) {
+            box.addView(VoiceNoteView(this, file, m.optInt("sec", 1)), LinearLayout.LayoutParams(-2, -2))
+        } else {
+            val seconds = m.optInt("sec", 1)
+            box.addView(label("⬇ Pesan suara %d:%02d".format(seconds / 60, seconds % 60), 15f, "#FFFFFF").apply {
+                setPadding(0, dp(8), 0, dp(8))
+                setOnClickListener {
+                    isEnabled = false
+                    text = "Mengunduh…"
+                    post("voice", request().put("action", "get").put("id", id)) { code, reply ->
+                        if (code == 200) {
+                            try {
+                                file.writeBytes(Base64.decode(reply.getString("data"), Base64.NO_WRAP))
+                            } catch (_: Exception) {
+                                toast("Gagal menyimpan")
+                            }
+                        } else {
+                            fail(code, reply)
+                        }
+                        downloads++
+                    }
+                }
+            }, LinearLayout.LayoutParams(-2, -2))
+        }
+        box.addView(label(time, 10f, "#B7AFCB"), LinearLayout.LayoutParams(-2, -2))
+        list.addView(box, LinearLayout.LayoutParams(-2, -2).apply {
+            topMargin = dp(8)
+            gravity = if (mine) Gravity.END else Gravity.START
+        })
+    }
 
     // ---------------------------------------------------------------- anggota
 
@@ -315,7 +636,7 @@ class GrupActivity : Activity() {
         val since = prefs().getLong("timerSejak", 0L)
         val now = System.currentTimeMillis()
         var changed = false
-        val keep = ChatStore.all(this).filter { m ->
+        val keep = ChatStore.all(this, group).filter { m ->
             val time = m.optLong("time")
             if (timer > 0 && time >= since && !m.has("habis")) {
                 m.put("habis", time + timer)
@@ -325,7 +646,7 @@ class GrupActivity : Activity() {
             if (!alive) changed = true
             alive
         }
-        if (changed) ChatStore.save(this, keep)
+        if (changed) ChatStore.save(this, keep, group)
         keep
     }
 
@@ -351,8 +672,9 @@ class GrupActivity : Activity() {
     private fun render() {
         updateBanner()
         showOnline()
+        showRecording()
         val chat = cleanUp()
-        val stamp = "${chat.size}-${chat.lastOrNull()?.optLong("time")}"
+        val stamp = "${chat.size}-${chat.lastOrNull()?.optLong("time")}-$downloads"
         if (stamp == shown) return
         shown = stamp
         list.removeAllViews()
@@ -366,6 +688,10 @@ class GrupActivity : Activity() {
         val clock = SimpleDateFormat("HH.mm", Locale.getDefault())
         for (m in chat) {
             val mine = m.optString("sender") == me
+            if (m.has("voice")) {
+                addVoice(m, mine, clock.format(Date(m.optLong("time"))))
+                continue
+            }
             val line = SpannableStringBuilder()
             fun add(value: String, color: String, size: Float) {
                 val start = line.length
@@ -396,7 +722,18 @@ class GrupActivity : Activity() {
 
     private fun onSend() {
         val value = input.text.toString().trim()
-        if (value.isEmpty()) return
+        if (recorder != null) return stopRecording(true)
+        if (value.isEmpty()) return startRecording()
+        if (group.isNotEmpty()) {
+            val body = request().put("action", "chat").put("id", group).put("text", value)
+                .put("sender", ChatStore.myId(this))
+            send.isEnabled = false
+            post("group", body) { code, reply ->
+                send.isEnabled = true
+                if (code == 200) input.setText("") else fail(code, reply)
+            }
+            return
+        }
         val body = JSONObject()
             .put("name", myName())
             .put("token", Account.token(this))

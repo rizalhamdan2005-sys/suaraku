@@ -29,8 +29,69 @@ function json(res, code, obj) {
   res.end(JSON.stringify(obj));
 }
 
+// paling banyak 5 akun baru per alamat internet per jam (per instance server)
+const signups = new Map(); // ip -> daftar waktu daftar
+function tooManySignups(req) {
+  const ip = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "").split(",")[0].trim();
+  const recent = (signups.get(ip) || []).filter((t) => Date.now() - t < 3600000);
+  if (recent.length >= 5) return true;
+  if (signups.size > 5000) signups.clear();
+  signups.set(ip, [...recent, Date.now()]);
+  return false;
+}
+
+// Pesan suara Royal Squad dan grup: disimpan dulu, teman mengunduh saat mau dengar
+function voiceRequest(req, res) {
+  readJson(req, 700000, async (msg) => {
+    if (!account || !messaging) return json(res, 503, { error: "Server belum siap" });
+    try {
+      const name = String(msg.name || "").trim().slice(0, 20);
+      if (!name) return json(res, 400, { error: "Data kurang" });
+      await account.allow(name, msg.token);
+      if (msg.action === "get") return json(res, 200, { data: await account.readVoice(String(msg.id || "")) });
+
+      const data = String(msg.data || "");
+      if (!data || data.length > 600000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
+        return json(res, 400, { error: "Pesan suara tidak valid" });
+      }
+      const seconds = Math.min(60, Math.max(1, Math.floor(Number(msg.seconds)) || 1));
+      let group = null;
+      if (msg.group) {
+        group = (await account.groups({ action: "chat", id: msg.group, name, token: msg.token })).group;
+      }
+      const who = "vn|" + name.toLowerCase();
+      if (Date.now() - (lastChat.get(who) || 0) < 3000) return json(res, 429, { error: "Terlalu cepat" });
+      lastChat.set(who, Date.now());
+      const id = await account.saveVoice(data, seconds);
+      await messaging.send({
+        topic: group ? "grup_g2" : "grup_global",
+        data: {
+          kind: group ? "gchat" : "chat",
+          group: group ? group.id : "",
+          groupName: group ? group.name : "",
+          name,
+          text: "🎤 Pesan suara", // ini yang terlihat di aplikasi versi lama
+          voice: id,
+          sec: String(seconds),
+          sender: String(msg.sender || "").slice(0, 40),
+          time: String(Date.now()),
+        },
+        android: { priority: "high", ttl: 2419200000 },
+      });
+      json(res, 200, { ok: true, id });
+    } catch (e) {
+      if (e.code >= 400 && e.code < 600) return json(res, e.code, { error: e.message });
+      console.error("Pesan suara gagal:", e.message);
+      json(res, 500, { error: "Server bermasalah, coba lagi" });
+    }
+  });
+}
+
 function accountRequest(req, res) {
   readJson(req, 20000, async (msg) => {
+    if (msg.action === "register" && tooManySignups(req)) {
+      return json(res, 429, { error: "Terlalu banyak daftar, coba lagi nanti" });
+    }
     if (!account) return json(res, 503, { error: "Server akun belum siap" });
     try {
       const result = await account.handle(msg);
@@ -105,6 +166,7 @@ const server = http.createServer((req, res) => {
 
   if (req.method === "POST" && req.url === "/online") return online(req, res);
   if (req.method === "POST" && req.url === "/group") return groupRequest(req, res);
+  if (req.method === "POST" && req.url === "/voice") return voiceRequest(req, res);
   if (req.method === "POST" && req.url === "/account") return accountRequest(req, res);
   if (req.method !== "POST" || req.url !== "/chat") return reply(200, "SuaraKu server aktif, chat v1");
 
@@ -140,7 +202,8 @@ const server = http.createServer((req, res) => {
   });
 });
 
-const wss = new WebSocketServer({ server });
+// pesan room kecil (potongan foto/suara 24 KB), jadi yang raksasa ditolak
+const wss = new WebSocketServer({ server, maxPayload: 64 * 1024 });
 const rooms = new Map(); // kode room -> Map(id -> { ws, name })
 let counter = 0;
 
@@ -170,20 +233,35 @@ function topic(room) {
   return "room_" + room.trim().toLowerCase().slice(0, 40).replace(/[^a-z0-9_-]/g, "_");
 }
 
-function notifyRoom(fullRoom, name) {
+// ring = orang pertama di room, jadi HP teman boleh berdering
+function notifyRoom(fullRoom, name, ring) {
   if (!messaging) return;
   const video = fullRoom.startsWith("video-");
   const room = video ? fullRoom.slice(6) : fullRoom;
   const key = fullRoom + "|" + name;
-  if (Date.now() - (lastNotif.get(key) || 0) < 60000) return; // anti spam saat sambung ulang
+  if (Date.now() - (lastNotif.get(key) || 0) < (ring ? 10000 : 60000)) return; // anti spam
   lastNotif.set(key, Date.now());
   messaging
     .send({
       topic: topic(room),
-      data: { room, name, kind: video ? "video" : "voice" },
+      data: { room, name, kind: video ? "video" : "voice", ring: ring ? "1" : "0", time: String(Date.now()) },
       android: { priority: "high", ttl: 60000 },
     })
     .catch((e) => console.error("Notif gagal:", e.message));
+}
+
+// sengaja tanpa field "room", supaya aplikasi versi lama mengabaikannya
+function notifyCancel(fullRoom, name) {
+  if (!messaging) return;
+  const video = fullRoom.startsWith("video-");
+  const room = video ? fullRoom.slice(6) : fullRoom;
+  messaging
+    .send({
+      topic: topic(room),
+      data: { kind: "cancel", cancelRoom: room, name, video: video ? "1" : "0" },
+      android: { priority: "high", ttl: 60000 },
+    })
+    .catch((e) => console.error("Batal panggilan gagal:", e.message));
 }
 
 function send(ws, obj) {
@@ -230,10 +308,30 @@ wss.on("connection", (ws) => {
       ws.meta = { room, id };
 
       send(ws, { type: "joined", id, peers });
-      notifyRoom(room, name);
+      if (msg.rejoin !== true) notifyRoom(room, name, peers.length === 0);
       for (const [pid, m] of members) {
         if (pid !== id) send(m.ws, { type: "peer-joined", id, name });
       }
+      return;
+    }
+
+    // penelepon berhenti sebelum ada yang angkat: matikan dering di HP teman
+    if (msg.type === "cancel") {
+      const { room } = ws.meta;
+      if (room && !ws.meta.cancelled && rooms.get(room)?.size === 1) {
+        ws.meta.cancelled = true;
+        notifyCancel(room, rooms.get(room).values().next().value.name);
+      }
+      return;
+    }
+
+    // teman menolak: beri tahu yang ada di room (tanpa ikut masuk)
+    if (msg.type === "reject") {
+      const room = String(msg.room || "").trim().toLowerCase().slice(0, 46);
+      const name = String(msg.name || "Teman").trim().slice(0, 20) || "Teman";
+      if (ws.rejected) return; // sekali per koneksi
+      ws.rejected = true;
+      for (const m of rooms.get(room)?.values() || []) send(m.ws, { type: "rejected", name });
       return;
     }
 

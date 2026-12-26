@@ -144,6 +144,7 @@ object Presence {
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
+        CrashLog.install(this)
         Presence.start(this)
     }
 }

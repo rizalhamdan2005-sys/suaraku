@@ -14,6 +14,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.WindowManager
 import android.widget.TextView
+import android.widget.Toast
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -116,6 +117,18 @@ class VoiceSession(
     private var joinedOnce = false
     private var retries = 0
     private val reconnect = Runnable { if (active) connect() }
+    private var waiting = false                                  // berdering, belum ada teman
+    private val noAnswer = Runnable {
+        if (active && waiting) {
+            Toast.makeText(appContext, "Nggak ada yang angkat", Toast.LENGTH_LONG).show()
+            fail("Nggak ada yang angkat")
+        }
+    }
+    private var online = false                                   // sudah "joined" di server
+    private val links = HashMap<PeerConnection, String>()        // koneksi -> id peserta saat ini
+    private val leaving = HashMap<String, Runnable>()            // nama -> batas tunggu
+    private val awaitingKept = HashMap<String, Runnable>()       // id -> kirim offer baru
+    private val outbox = HashMap<String, MutableList<JSONObject>>()  // nama -> pesan tertunda
     private var myName = ""
     private var roomCode = ""
 
@@ -142,7 +155,7 @@ class VoiceSession(
         val id = System.currentTimeMillis().toString()
         for (to in names.keys) {
             parts.forEachIndexed { i, part ->
-                sendSignal(
+                deliver(
                     to,
                     JSONObject().put("type", "file").put("id", id).put("kind", kind)
                         .put("i", i).put("n", parts.size).put("sec", seconds).put("data", part)
@@ -206,7 +219,7 @@ class VoiceSession(
     fun sendChat(message: String): Boolean {
         if (!active || names.isEmpty()) return false
         for (id in names.keys) {
-            sendSignal(id, JSONObject().put("type", "chat").put("text", message))
+            deliver(id, JSONObject().put("type", "chat").put("text", message))
         }
         chat.add(ChatMessage("Kamu", true, "text", message))
         onChange()
@@ -277,7 +290,8 @@ class VoiceSession(
         ws = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 webSocket.send(
-                    JSONObject().put("type", "join").put("room", roomCode).put("name", myName).toString()
+                    JSONObject().put("type", "join").put("room", roomCode).put("name", myName)
+                        .put("rejoin", joinedOnce).toString()
                 )
             }
 
@@ -327,13 +341,119 @@ class VoiceSession(
             return
         }
         retries++
+        online = false
         ws?.cancel()
         ws = null
-        dropAllPeers()
-        status = "Menyambung ulang… ($retries/10)"
+        // yang masih tersambung langsung antar-HP disimpan, sisanya dibuang
+        for (id in names.keys.toList()) {
+            val pc = connections[id]
+            if (pc != null && Resume.alive(pc)) park(id) else removePeer(id)
+        }
+        // percobaan pertama diam-diam dan cepat
+        if (retries > 1 || names.isEmpty()) status = "Menyambung ulang… ($retries/10)"
         onChange()
         main.removeCallbacks(reconnect)
-        main.postDelayed(reconnect, 3000L)
+        main.postDelayed(reconnect, if (retries == 1) 300L else 3000L)
+    }
+
+    private fun stopWaiting() {
+        waiting = false
+        main.removeCallbacks(noAnswer)
+        Sound.ringStop()
+    }
+
+    private fun parkedId(name: String) = "lama:$name"
+
+    /** Pindahkan semua catatan seorang peserta ke id lain. */
+    private fun rekey(from: String, to: String) {
+        if (from == to) return
+        names.remove(from)?.let { names[to] = it }
+        connections.remove(from)?.let {
+            connections[to] = it
+            links[it] = to
+        }
+        if (linked.remove(from)) linked.add(to)
+        if (talking.remove(from)) talking.add(to)
+        if (remoteReady.remove(from)) remoteReady.add(to)
+        if (offered.remove(from)) offered.add(to)
+        restarts.remove(from)?.let { restarts[to] = it }
+        pendingIce.remove(from)?.let { pendingIce[to] = it }
+    }
+
+    /** Id server sudah tidak berlaku, tapi koneksi antar-HP dibiarkan jalan. */
+    private fun park(id: String) {
+        awaitingKept.remove(id)?.let { main.removeCallbacks(it) }
+        val name = names[id] ?: return
+        rekey(id, parkedId(name))
+    }
+
+    /** Orang yang sama muncul lagi dengan id baru. false kalau memang orang baru. */
+    private fun revive(name: String, id: String): Boolean {
+        for (old in names.filter { it.value == name && it.key != id }.keys.toList()) park(old)
+        val old = parkedId(name)
+        if (old !in names) return false
+        leaving.remove(name)?.let { main.removeCallbacks(it) }
+        val pc = connections[old]
+        if (pc == null || !Resume.alive(pc)) {
+            removePeer(old)
+            names[id] = name
+        } else {
+            rekey(old, id)
+        }
+        return true
+    }
+
+    /** Tunggu sebentar; kalau tidak kembali, baru dianggap keluar. */
+    private fun expectReturn(name: String) {
+        leaving.remove(name)?.let { main.removeCallbacks(it) }
+        val task = Runnable {
+            leaving.remove(name)
+            if (parkedId(name) in names) {
+                removePeer(parkedId(name))
+                outbox.remove(name)
+                Sound.leave()
+                onChange()
+            }
+        }
+        leaving[name] = task
+        main.postDelayed(task, Resume.GRACE_MS)
+    }
+
+    private fun removePeer(id: String) {
+        awaitingKept.remove(id)?.let { main.removeCallbacks(it) }
+        connections.remove(id)?.let {
+            links.remove(it)
+            it.close()
+            it.dispose()
+        }
+        names.remove(id)
+        linked.remove(id)
+        talking.remove(id)
+        remoteReady.remove(id)
+        offered.remove(id)
+        restarts.remove(id)
+        pendingIce.remove(id)
+    }
+
+    /** Buang koneksi lama dengan orang ini lalu mulai dari awal. */
+    private fun freshOffer(id: String) {
+        val name = names[id] ?: return
+        removePeer(id)
+        names[id] = name
+        val pc = createPeer(id) ?: return
+        sendOffer(id, pc)
+        flush(id)
+    }
+
+    private fun deliver(id: String, data: JSONObject) {
+        val name = names[id] ?: return
+        if (online && id != parkedId(name) && id !in awaitingKept) sendSignal(id, data)
+        else outbox.getOrPut(name) { mutableListOf() }.add(data)
+    }
+
+    private fun flush(id: String) {
+        val name = names[id] ?: return
+        outbox.remove(name)?.forEach { sendSignal(id, it) }
     }
 
     private fun dropAllPeers() {
@@ -345,6 +465,11 @@ class VoiceSession(
             }
         }
         connections.clear()
+        links.clear()
+        leaving.values.forEach { main.removeCallbacks(it) }
+        leaving.clear()
+        awaitingKept.values.forEach { main.removeCallbacks(it) }
+        awaitingKept.clear()
         names.clear()
         linked.clear()
         talking.clear()
@@ -364,6 +489,8 @@ class VoiceSession(
     }
 
     private fun teardown() {
+        if (waiting) ws?.send(JSONObject().put("type", "cancel").toString())
+        stopWaiting()
         hideBubble()
         main.removeCallbacks(levelCheck)
         talking.clear()
@@ -372,6 +499,9 @@ class VoiceSession(
         main.removeCallbacks(reconnect)
         ws?.close(1000, "bye")
         ws = null
+        online = false
+        joinedOnce = false
+        outbox.clear()
         dropAllPeers()
         try {
             audioTrack?.dispose()
@@ -547,42 +677,88 @@ class VoiceSession(
         when (m.getString("type")) {
             "joined" -> {
                 val arr = m.getJSONArray("peers")
+                val rejoin = joinedOnce
+                online = true
+                // nama -> id terbaru; sisa sesi lama diri sendiri diabaikan
+                val present = LinkedHashMap<String, String>()
                 for (i in 0 until arr.length()) {
                     val p = arr.getJSONObject(i)
-                    val id = p.getString("id")
-                    names[id] = p.getString("name")
-                    val pc = createPeer(id) ?: continue
-                    sendOffer(id, pc)
+                    if (rejoin && p.getString("name") == myName) continue
+                    present[p.getString("name")] = p.getString("id")
+                }
+                for ((name, id) in present) {
+                    if (revive(name, id) && id in connections) {
+                        sendSignal(id, JSONObject().put("type", "keep"))
+                        val fallback = Runnable {
+                            awaitingKept.remove(id)
+                            freshOffer(id)
+                            onChange()
+                        }
+                        awaitingKept[id] = fallback
+                        main.postDelayed(fallback, Resume.ACK_MS)
+                    } else {
+                        names[id] = name
+                        val pc = createPeer(id) ?: continue
+                        sendOffer(id, pc)
+                        flush(id)
+                    }
+                }
+                for (id in names.keys.toList()) {
+                    val name = names[id] ?: continue
+                    if (id == parkedId(name)) expectReturn(name)
                 }
                 joinedOnce = true
                 retries = 0
                 status = "Terhubung ke room \"$roomCode\""
-                Sound.join()
+                if (!rejoin && present.isEmpty()) {
+                    // orang pertama di room: berdering sambil menunggu
+                    waiting = true
+                    Sound.ringStart()
+                    main.postDelayed(noAnswer, Sound.NO_ANSWER_MS)
+                } else if (!rejoin) {
+                    Sound.join()
+                } else if (present.isNotEmpty()) {
+                    stopWaiting()
+                }
+                if (waiting) status = "Memanggil… menunggu teman"
                 onChange()
             }
 
             "peer-joined" -> {
                 // Peserta baru yang akan mengirim offer ke kita, jadi cukup catat namanya.
-                names[m.getString("id")] = m.getString("name")
-                Sound.join()
-                notifyJoin(m.getString("name"))
+                val id = m.getString("id")
+                val name = m.getString("name")
+                if (name == myName && joinedOnce) return
+                if (waiting) {
+                    stopWaiting()
+                    status = "Terhubung ke room \"$roomCode\""
+                }
+                if (revive(name, id)) {
+                    flush(id)
+                } else {
+                    names[id] = name
+                    Sound.join()
+                    notifyJoin(name)
+                }
                 onChange()
             }
 
             "peer-left" -> {
                 val id = m.getString("id")
-                connections.remove(id)?.let {
-                    it.close()
-                    it.dispose()
+                val name = names[id] ?: return
+                val pc = connections[id]
+                if (pc != null && Resume.alive(pc)) {
+                    park(id)
+                    expectReturn(name)
+                } else {
+                    removePeer(id)
+                    Sound.leave()
                 }
-                if (names.remove(id) != null) Sound.leave()
-                linked.remove(id)
-                talking.remove(id)
-                remoteReady.remove(id)
-                offered.remove(id)
-                restarts.remove(id)
-                pendingIce.remove(id)
                 onChange()
+            }
+
+            "rejected" -> if (waiting) {
+                Toast.makeText(appContext, "${m.optString("name", "Teman")} menolak panggilan", Toast.LENGTH_LONG).show()
             }
 
             "signal" -> handleSignal(m.getString("from"), m.getJSONObject("data"))
@@ -634,6 +810,25 @@ class VoiceSession(
 
     private fun handleSignal(from: String, data: JSONObject) {
         when (data.getString("type")) {
+            "keep" -> {
+                val pc = connections[from]
+                val ok = pc != null && Resume.alive(pc)
+                sendSignal(from, JSONObject().put("type", if (ok) "kept" else "renew"))
+                if (ok) flush(from)
+            }
+
+            "kept" -> {
+                awaitingKept.remove(from)?.let { main.removeCallbacks(it) }
+                flush(from)
+            }
+
+            "renew" -> {
+                awaitingKept.remove(from)?.let {
+                    main.removeCallbacks(it)
+                    freshOffer(from)
+                }
+            }
+
             "typing" -> {
                 typing = names[from] ?: "Teman"
                 main.removeCallbacks(clearTyping)
@@ -646,8 +841,14 @@ class VoiceSession(
             "chat" -> receiveChat(from, data.optString("text").take(500))
 
             "offer" -> {
-                val pc = connections[from] ?: createPeer(from) ?: return
                 val offer = SessionDescription(SessionDescription.Type.OFFER, data.getString("sdp"))
+                val old = connections[from]
+                if (old != null && Resume.isNewConnection(old, offer)) {
+                    val name = names[from] ?: "Teman"
+                    removePeer(from)
+                    names[from] = name
+                }
+                val pc = connections[from] ?: createPeer(from) ?: return
                 pc.setRemoteDescription(object : SimpleSdpObserver() {
                     override fun onSetSuccess() {
                         main.post { markRemoteReady(from) }
@@ -714,6 +915,11 @@ class VoiceSession(
         return list
     }
 
+    private val observers = java.util.WeakHashMap<PeerConnection.Observer, PeerConnection>()
+
+    /** Id peserta milik observer ini sekarang; null kalau koneksinya sudah dibuang. */
+    private fun peerOf(observer: PeerConnection.Observer): String? = observers[observer]?.let { links[it] }
+
     private fun createPeer(id: String): PeerConnection? {
         val f = factory ?: return null
         val config = PeerConnection.RTCConfiguration(iceServers()).apply {
@@ -723,18 +929,23 @@ class VoiceSession(
         val observer = object : PeerConnection.Observer {
             override fun onIceCandidate(candidate: IceCandidate?) {
                 if (candidate == null) return
+                val self = this
+                main.post {
                 sendSignal(
-                    id,
+                    peerOf(self) ?: id,
                     JSONObject()
                         .put("type", "ice")
                         .put("sdpMid", candidate.sdpMid)
                         .put("sdpMLineIndex", candidate.sdpMLineIndex)
                         .put("candidate", candidate.sdp)
                 )
+                }
             }
 
             override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
+                val self = this
                 main.post {
+                    val id = peerOf(self) ?: return@post
                     if (!active || id !in connections) return@post
                     when (state) {
                         PeerConnection.IceConnectionState.CONNECTED,
@@ -751,9 +962,10 @@ class VoiceSession(
                     if (state == PeerConnection.IceConnectionState.DISCONNECTED) {
                         val old = connections[id]
                         main.postDelayed({
-                            if (active && old != null && connections[id] === old &&
+                            val now = old?.let { links[it] }
+                            if (active && old != null && now != null &&
                                 old.iceConnectionState() == PeerConnection.IceConnectionState.DISCONNECTED
-                            ) restartIce(id)
+                            ) restartIce(now)
                         }, 5000)
                     }
                     onChange()
@@ -770,6 +982,8 @@ class VoiceSession(
             override fun onRenegotiationNeeded() {}
         }
         val pc = f.createPeerConnection(config, observer) ?: return null
+        observers[observer] = pc
+        links[pc] = id
         audioTrack?.let { pc.addTrack(it, listOf("suaraku")) }
         connections[id] = pc
         return pc

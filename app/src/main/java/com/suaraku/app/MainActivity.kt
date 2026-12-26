@@ -63,6 +63,7 @@ class MainActivity : Activity() {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 3)
         }
         openInvite()
+        CrashLog.show(this)
     }
 
     override fun onNewIntent(intent: Intent) {

@@ -70,6 +70,7 @@ class MainActivity : Activity() {
         super.onNewIntent(intent)
         setIntent(intent)
         openInvite()
+        CrashLog.show(this)
     }
 
     /** Dibuka dari notifikasi ajakan: isi kode room otomatis. */
